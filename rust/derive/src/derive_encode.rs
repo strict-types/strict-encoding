@@ -53,7 +53,7 @@ impl StrictDerive {
                     fn strict_encode<W: #crate_name::TypedWrite>(
                         &self,
                         writer: W,
-                    ) -> ::core::result::Result<W, #crate_name::WriteError> {
+                    ) -> ::core::result::Result<W, #crate_name::IoError> {
                         use #crate_name::{TypedWrite, WriteStruct, fname};
                         writer.write_struct::<Self>(|w| {
                             ::core::result::Result::Ok(w
@@ -73,7 +73,7 @@ impl StrictDerive {
                     fn strict_encode<W: #crate_name::TypedWrite>(
                         &self,
                         writer: W,
-                    ) -> ::core::result::Result<W, #crate_name::WriteError> {
+                    ) -> ::core::result::Result<W, #crate_name::IoError> {
                         use #crate_name::{TypedWrite, WriteTuple};
                         writer.write_tuple::<Self>(|w| {
                             ::core::result::Result::Ok(w
@@ -90,7 +90,7 @@ impl StrictDerive {
                 fn strict_encode<W: #crate_name::TypedWrite>(
                     &self,
                     writer: W,
-                ) -> ::core::result::Result<W, #crate_name::WriteError> {
+                ) -> ::core::result::Result<W, #crate_name::IoError> {
                     use #crate_name::TypedWrite;
                     writer.write_enum(*self)
                 }
@@ -192,7 +192,7 @@ impl StrictDerive {
                     fn strict_encode<W: #crate_name::TypedWrite>(
                         &self,
                         writer: W,
-                    ) -> ::core::result::Result<W, #crate_name::WriteError> {
+                    ) -> ::core::result::Result<W, #crate_name::IoError> {
                         #[allow(unused_imports)]
                         use #crate_name::{TypedWrite, DefineUnion, WriteUnion, DefineTuple, DefineStruct, WriteTuple, WriteStruct, fname, vname};
                         writer.write_union::<Self>(|definer| {

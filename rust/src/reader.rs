@@ -25,30 +25,32 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use amplify::io::traits::Read;
-use amplify::io::{ConfinedReader, Cursor, ErrorKind, IoError, ReadCounter, Repeat};
+use amplify::io::{
+    ConfinedIoError, ConfinedReader, Cursor, ErrorKind, IoError, ReadCounter, Repeat,
+};
 
 use crate::{
-    DecodeError, FieldName, ReadError, ReadRaw, ReadStruct, ReadTuple, ReadUnion, StrictDecode,
-    StrictEnum, StrictStruct, StrictSum, StrictTuple, StrictUnion, TypedRead, VariantName,
+    DecodeError, FieldName, ReadRaw, ReadStruct, ReadTuple, ReadUnion, StrictDecode, StrictEnum,
+    StrictStruct, StrictSum, StrictTuple, StrictUnion, TypedRead, VariantName,
 };
 
 impl<R: Read, const MIN: usize, const MAX: usize> ReadRaw for ConfinedReader<R, MIN, MAX> {
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, ReadError> {
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
         if len > self.remaining() {
-            return Err(ReadError::MaxLengthExceeded(MAX));
+            return Err(ConfinedIoError::Oversize {
+                count: self.count().saturating_add(len),
+                max: MAX,
+            }
+            .into());
         }
         let mut buf = Vec::new();
-        buf.try_reserve_exact(len)
-            .map_err(|_| ReadError::Io(IoError::from_kind(ErrorKind::OutOfMemory)))?;
+        buf.try_reserve_exact(len).map_err(|_| IoError::from_kind(ErrorKind::OutOfMemory))?;
         buf.resize(len, 0);
         self.read_exact(&mut buf)?;
         Ok(buf)
     }
 
-    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], ReadError> {
-        if LEN > self.remaining() {
-            return Err(ReadError::MaxLengthExceeded(MAX));
-        }
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
         let mut buf = [0u8; LEN];
         self.read_exact(&mut buf)?;
         Ok(buf)

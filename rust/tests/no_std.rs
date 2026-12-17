@@ -16,9 +16,9 @@ use amplify::num::{i256, u24, u256};
 use amplify::Bytes32;
 use strict_encoding::stl::AlphaNumLodash;
 use strict_encoding::{
-    DecodeError, DeserializeError, Ident, InvalidRString, RString, ReadError, SerializeError,
+    DecodeError, DeserializeError, Ident, InvalidRString, IoError, RString, SerializeError,
     StrictDecode, StrictDeserialize, StrictDumb, StrictEncode, StrictReader, StrictSerialize,
-    StrictType, StrictWriter, VariantError, WriteError,
+    StrictType, StrictWriter, VariantError,
 };
 
 const TEST_LIB: &str = "NoStdTestLib";
@@ -27,8 +27,7 @@ fn assert_core_error<E: CoreError>() {}
 
 #[test]
 fn errors_implement_core_error() {
-    assert_core_error::<ReadError>();
-    assert_core_error::<WriteError>();
+    assert_core_error::<IoError>();
     assert_core_error::<DecodeError>();
     assert_core_error::<SerializeError>();
     assert_core_error::<DeserializeError>();
@@ -110,20 +109,35 @@ fn no_std_roundtrip_and_limits() {
 
     // Write limit enforcement
     let too_small = packet.to_strict_serialized::<4>();
-    assert!(matches!(too_small, Err(SerializeError::Write(WriteError::MaxLengthExceeded(4)))));
+    match too_small {
+        Err(SerializeError::Io(err)) => assert!(matches!(
+            amplify::io::ConfinedIoError::from_amplify_error(&err),
+            Some(amplify::io::ConfinedIoError::Oversize { max: 4, .. })
+        )),
+        other => panic!("expected SerializeError::Io(Oversize), got {other:?}"),
+    }
 
     // Read limit enforcement
     let mut limited_reader = StrictReader::in_memory::<4>(serialized.as_slice());
     let read_err = NoStdPacket::strict_decode(&mut limited_reader);
-    assert!(matches!(read_err, Err(DecodeError::Read(ReadError::MaxLengthExceeded(4)))));
+    match read_err {
+        Err(DecodeError::Io(err)) => assert!(matches!(
+            amplify::io::ConfinedIoError::from_amplify_error(&err),
+            Some(amplify::io::ConfinedIoError::Oversize { max: 4, .. })
+        )),
+        other => panic!("expected DecodeError::Io(Oversize), got {other:?}"),
+    }
 
     // Unexpected EOF enforcement
     let truncated = Confined::<Vec<u8>, 0, 256>::try_from(serialized[..3].to_vec()).unwrap();
     let eof_err = NoStdPacket::from_strict_serialized::<256>(truncated);
-    assert!(matches!(
-        eof_err,
-        Err(DeserializeError::Decode(DecodeError::Read(ReadError::UnexpectedEof)))
-    ));
+    match eof_err {
+        Err(DeserializeError::Decode(DecodeError::Io(err))) => {
+            assert_eq!(err.kind(), amplify::io::ErrorKind::UnexpectedEof);
+            assert_eq!(amplify::io::ConfinedIoError::from_amplify_error(&err), None);
+        }
+        other => panic!("expected UnexpectedEof, got {other:?}"),
+    }
 
     // Trailing unconsumed bytes detection
     let mut extra = serialized.release();
@@ -160,14 +174,11 @@ fn no_std_roundtrip_and_limits() {
     let from_dq = NoStdPacket::strict_decode(&mut dq_reader).unwrap();
     assert_eq!(from_dq.payload, Payload::Tuple(u24::with(0x123456), 0, u256::from(0xdeadbeef_u64)));
 
-    // Underlying no_std stream I/O error surfaces as WriteError::Io
+    // Underlying no_std stream I/O error surfaces as IoError
     let mut tiny_slice = [0u8; 2];
     let slice_writer = StrictWriter::stream::<64>(&mut tiny_slice[..]);
     let write_err = packet.strict_encode(slice_writer).unwrap_err();
-    match write_err {
-        WriteError::Io(io_err) => assert_eq!(io_err.kind(), amplify::io::ErrorKind::WriteZero),
-        other => panic!("expected WriteError::Io(WriteZero), got {other:?}"),
-    }
+    assert_eq!(write_err.kind(), amplify::io::ErrorKind::WriteZero);
 }
 
 #[cfg(feature = "std")]
@@ -192,7 +203,13 @@ fn std_stream_serialize_and_deserialize_preserve_stream_bounds() {
     // Oversize limit rejects without over-reading past MAX from the inner reader
     let mut cursor = std::io::Cursor::new(&raw);
     let err = NoStdPacket::strict_deserialize::<4>(&mut cursor).unwrap_err();
-    assert_eq!(err, DeserializeError::Decode(DecodeError::Read(ReadError::MaxLengthExceeded(4))));
+    match err {
+        DeserializeError::Decode(DecodeError::Io(io_err)) => assert!(matches!(
+            amplify::io::ConfinedIoError::from_amplify_error(&io_err),
+            Some(amplify::io::ConfinedIoError::Oversize { max: 4, .. })
+        )),
+        other => panic!("expected Oversize IoError, got {other:?}"),
+    }
     assert!(cursor.position() <= 4);
 
     // Trailing bytes rejected with DataNotEntirelyConsumed

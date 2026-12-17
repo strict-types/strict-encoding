@@ -25,75 +25,15 @@ use alloc::string::{FromUtf8Error, String};
 use core::ops::Range;
 
 use amplify::confined;
-use amplify::io::{ConfinedIoError, ErrorKind, IoError, UnfinishedIoError};
-
-#[derive(Clone, Eq, PartialEq, Hash, Debug, Display, Error)]
-#[display(doc_comments)]
-pub enum ReadError {
-    /// unexpected end of input stream
-    UnexpectedEof,
-
-    /// attempt to read more than allowed {0} bytes
-    MaxLengthExceeded(usize),
-
-    #[display(inner)]
-    Io(IoError),
-}
-
-impl From<IoError> for ReadError {
-    fn from(err: IoError) -> Self {
-        if let Some(ConfinedIoError::Oversize { max, .. }) =
-            ConfinedIoError::from_amplify_error(&err)
-        {
-            return Self::MaxLengthExceeded(max);
-        }
-        if err.kind() == ErrorKind::UnexpectedEof {
-            Self::UnexpectedEof
-        } else {
-            Self::Io(err)
-        }
-    }
-}
-
-#[cfg(feature = "std")]
-impl From<std::io::Error> for ReadError {
-    fn from(err: std::io::Error) -> Self { Self::from(IoError::from(err)) }
-}
-
-#[derive(Clone, Eq, PartialEq, Hash, Debug, Display, Error)]
-#[display(doc_comments)]
-pub enum WriteError {
-    /// attempt to write more than allowed {0} bytes
-    MaxLengthExceeded(usize),
-
-    #[display(inner)]
-    Io(IoError),
-}
-
-impl From<IoError> for WriteError {
-    fn from(err: IoError) -> Self {
-        if let Some(ConfinedIoError::Oversize { max, .. }) =
-            ConfinedIoError::from_amplify_error(&err)
-        {
-            return Self::MaxLengthExceeded(max);
-        }
-        Self::Io(err)
-    }
-}
-
-#[cfg(feature = "std")]
-impl From<std::io::Error> for WriteError {
-    fn from(err: std::io::Error) -> Self { Self::from(IoError::from(err)) }
-}
+use amplify::io::{IoError, UnfinishedIoError};
 
 #[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
 #[display(doc_comments)]
 pub enum DecodeError {
     #[display(inner)]
     #[from]
-    #[from(IoError)]
     #[cfg_attr(feature = "std", from(std::io::Error))]
-    Read(ReadError),
+    Io(IoError),
 
     /// confinement requirements are not satisfied. Specifically, {0}
     #[from]
@@ -143,9 +83,8 @@ pub enum DecodeError {
 pub enum SerializeError {
     #[display(inner)]
     #[from]
-    #[from(IoError)]
     #[cfg_attr(feature = "std", from(std::io::Error))]
-    Write(WriteError),
+    Io(IoError),
 
     /// confinement requirements are not satisfied. Specifically, {0}
     #[from]
@@ -161,7 +100,6 @@ impl<S> From<UnfinishedIoError<S>> for SerializeError {
 pub enum DeserializeError {
     #[display(inner)]
     #[from]
-    #[from(ReadError)]
     #[from(IoError)]
     #[cfg_attr(feature = "std", from(std::io::Error))]
     Decode(DecodeError),

@@ -25,12 +25,13 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use amplify::confined::{Confined, ItemLen, U24MAX};
+use amplify::io::IoError;
 #[cfg(feature = "std")]
 use amplify::io::{ConfinedReader, ConfinedWriter, StdIo};
 use amplify::num::u24;
 use amplify::Wrapper;
 
-use super::{DecodeError, DecodeRawLe, ReadError, VariantName, WriteError};
+use super::{DecodeError, DecodeRawLe, VariantName};
 use crate::{
     DeserializeError, FieldName, Primitive, SerializeError, Sizing, StrictDumb, StrictEnum,
     StrictReader, StrictStruct, StrictSum, StrictTuple, StrictType, StrictUnion, StrictWriter,
@@ -39,14 +40,11 @@ use crate::{
 pub trait TypedParent: Sized {}
 
 pub trait WriteRaw {
-    fn write_raw<const MAX_LEN: usize>(
-        &mut self,
-        bytes: impl AsRef<[u8]>,
-    ) -> Result<(), WriteError>;
-    fn write_raw_array<const LEN: usize>(&mut self, raw: [u8; LEN]) -> Result<(), WriteError> {
+    fn write_raw<const MAX_LEN: usize>(&mut self, bytes: impl AsRef<[u8]>) -> Result<(), IoError>;
+    fn write_raw_array<const LEN: usize>(&mut self, raw: [u8; LEN]) -> Result<(), IoError> {
         self.write_raw::<LEN>(raw)
     }
-    fn write_raw_len<const MAX_LEN: usize>(&mut self, len: usize) -> Result<(), WriteError> {
+    fn write_raw_len<const MAX_LEN: usize>(&mut self, len: usize) -> Result<(), IoError> {
         match MAX_LEN {
             tiny if tiny <= u8::MAX as usize => self.write_raw_array((len as u8).to_le_bytes()),
             small if small <= u16::MAX as usize => self.write_raw_array((len as u16).to_le_bytes()),
@@ -61,10 +59,7 @@ pub trait WriteRaw {
 }
 
 impl<T: WriteRaw> WriteRaw for &mut T {
-    fn write_raw<const MAX_LEN: usize>(
-        &mut self,
-        bytes: impl AsRef<[u8]>,
-    ) -> Result<(), WriteError> {
+    fn write_raw<const MAX_LEN: usize>(&mut self, bytes: impl AsRef<[u8]>) -> Result<(), IoError> {
         (*self).write_raw::<MAX_LEN>(bytes)
     }
 }
@@ -81,19 +76,19 @@ pub trait TypedWrite: Sized {
 
     fn write_union<T: StrictUnion>(
         self,
-        inner: impl FnOnce(Self::UnionDefiner) -> Result<Self, WriteError>,
-    ) -> Result<Self, WriteError>;
-    fn write_enum<T: StrictEnum>(self, value: T) -> Result<Self, WriteError>
+        inner: impl FnOnce(Self::UnionDefiner) -> Result<Self, IoError>,
+    ) -> Result<Self, IoError>;
+    fn write_enum<T: StrictEnum>(self, value: T) -> Result<Self, IoError>
     where u8: From<T>;
     fn write_tuple<T: StrictTuple>(
         self,
-        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, WriteError>,
-    ) -> Result<Self, WriteError>;
+        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, IoError>,
+    ) -> Result<Self, IoError>;
     fn write_struct<T: StrictStruct>(
         self,
-        inner: impl FnOnce(Self::StructWriter) -> Result<Self, WriteError>,
-    ) -> Result<Self, WriteError>;
-    fn write_newtype<T: StrictTuple>(self, value: &impl StrictEncode) -> Result<Self, WriteError> {
+        inner: impl FnOnce(Self::StructWriter) -> Result<Self, IoError>,
+    ) -> Result<Self, IoError>;
+    fn write_newtype<T: StrictTuple>(self, value: &impl StrictEncode) -> Result<Self, IoError> {
         self.write_tuple::<T>(|writer| Ok(writer.write_field(value)?.complete()))
     }
 
@@ -136,7 +131,7 @@ pub trait TypedWrite: Sized {
     unsafe fn write_string<const MAX_LEN: usize>(
         mut self,
         bytes: impl AsRef<[u8]>,
-    ) -> Result<Self, WriteError> {
+    ) -> Result<Self, IoError> {
         self.raw_writer().write_raw_len::<MAX_LEN>(bytes.as_ref().len())?;
         self.raw_writer().write_raw::<MAX_LEN>(bytes)?;
         Ok(self)
@@ -147,7 +142,7 @@ pub trait TypedWrite: Sized {
     unsafe fn write_collection<C: ItemLen, const MIN_LEN: usize, const MAX_LEN: usize>(
         mut self,
         col: &Confined<C, MIN_LEN, MAX_LEN>,
-    ) -> Result<Self, WriteError>
+    ) -> Result<Self, IoError>
     where
         for<'a> &'a C: IntoIterator,
         for<'a> <&'a C as IntoIterator>::Item: StrictEncode,
@@ -163,9 +158,9 @@ pub trait TypedWrite: Sized {
 }
 
 pub trait ReadRaw {
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, ReadError>;
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError>;
 
-    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], ReadError>;
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError>;
 
     fn read_raw_len<const MAX_LEN: usize>(&mut self) -> Result<usize, DecodeError> {
         Ok(match MAX_LEN {
@@ -180,11 +175,11 @@ pub trait ReadRaw {
 }
 
 impl<T: ReadRaw> ReadRaw for &mut T {
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, ReadError> {
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
         (*self).read_raw::<MAX_LEN>(len)
     }
 
-    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], ReadError> {
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
         (*self).read_raw_array::<LEN>()
     }
 }
@@ -244,7 +239,7 @@ pub trait DefineTuple: Sized {
 
 pub trait WriteTuple: Sized {
     type Parent: TypedParent;
-    fn write_field(self, value: &impl StrictEncode) -> Result<Self, WriteError>;
+    fn write_field(self, value: &impl StrictEncode) -> Result<Self, IoError>;
     fn complete(self) -> Self::Parent;
 }
 
@@ -260,7 +255,7 @@ pub trait DefineStruct: Sized {
 
 pub trait WriteStruct: Sized {
     type Parent: TypedParent;
-    fn write_field(self, name: FieldName, value: &impl StrictEncode) -> Result<Self, WriteError>;
+    fn write_field(self, name: FieldName, value: &impl StrictEncode) -> Result<Self, IoError>;
     fn complete(self) -> Self::Parent;
 }
 
@@ -277,7 +272,7 @@ pub trait DefineEnum: Sized {
 
 pub trait WriteEnum: Sized {
     type Parent: TypedWrite;
-    fn write_variant(self, name: VariantName) -> Result<Self, WriteError>;
+    fn write_variant(self, name: VariantName) -> Result<Self, IoError>;
     fn complete(self) -> Self::Parent;
 }
 
@@ -310,24 +305,20 @@ pub trait WriteUnion: Sized {
     type TupleWriter: WriteTuple<Parent = Self>;
     type StructWriter: WriteStruct<Parent = Self>;
 
-    fn write_unit(self, name: VariantName) -> Result<Self, WriteError>;
-    fn write_newtype(
-        self,
-        name: VariantName,
-        value: &impl StrictEncode,
-    ) -> Result<Self, WriteError> {
+    fn write_unit(self, name: VariantName) -> Result<Self, IoError>;
+    fn write_newtype(self, name: VariantName, value: &impl StrictEncode) -> Result<Self, IoError> {
         self.write_tuple(name, |writer| Ok(writer.write_field(value)?.complete()))
     }
     fn write_tuple(
         self,
         name: VariantName,
-        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, WriteError>,
-    ) -> Result<Self, WriteError>;
+        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, IoError>,
+    ) -> Result<Self, IoError>;
     fn write_struct(
         self,
         name: VariantName,
-        inner: impl FnOnce(Self::StructWriter) -> Result<Self, WriteError>,
-    ) -> Result<Self, WriteError>;
+        inner: impl FnOnce(Self::StructWriter) -> Result<Self, IoError>,
+    ) -> Result<Self, IoError>;
 
     fn complete(self) -> Self::Parent;
 }
@@ -360,8 +351,8 @@ pub trait ReadUnion: Sized {
 }
 
 pub trait StrictEncode: StrictType {
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, WriteError>;
-    fn strict_write(&self, writer: impl WriteRaw) -> Result<(), WriteError> {
+    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, IoError>;
+    fn strict_write(&self, writer: impl WriteRaw) -> Result<(), IoError> {
         let w = StrictWriter::with(writer);
         self.strict_encode(w)?;
         Ok(())
@@ -377,13 +368,13 @@ pub trait StrictDecode: StrictType {
 }
 
 impl<T: StrictEncode> StrictEncode for &T {
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, WriteError> {
+    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, IoError> {
         (*self).strict_encode(writer)
     }
 }
 
 impl<T> StrictEncode for PhantomData<T> {
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, WriteError> { Ok(writer) }
+    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, IoError> { Ok(writer) }
 }
 
 impl<T> StrictDecode for PhantomData<T> {
@@ -392,7 +383,7 @@ impl<T> StrictDecode for PhantomData<T> {
 
 // TODO: Provide max length as a trait-level const
 pub trait StrictSerialize: StrictEncode {
-    fn strict_serialized_len<const MAX: usize>(&self) -> Result<usize, WriteError> {
+    fn strict_serialized_len<const MAX: usize>(&self) -> Result<usize, IoError> {
         let counter = StrictWriter::counter::<MAX>();
         Ok(self.strict_encode(counter)?.unbox().count())
     }
@@ -408,7 +399,7 @@ pub trait StrictSerialize: StrictEncode {
     fn strict_serialize<const MAX: usize>(
         &self,
         write: impl std::io::Write,
-    ) -> Result<(), WriteError> {
+    ) -> Result<(), IoError> {
         let writer = ConfinedWriter::<_, 0, MAX>::new(StdIo::new(write));
         self.strict_write(writer)
     }

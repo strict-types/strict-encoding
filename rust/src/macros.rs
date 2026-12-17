@@ -48,7 +48,7 @@ macro_rules! impl_strict_newtype {
             fn strict_encode<W: $crate::TypedWrite>(
                 &self,
                 writer: W,
-            ) -> ::core::result::Result<W, $crate::WriteError> {
+            ) -> ::core::result::Result<W, $crate::IoError> {
                 writer.write_newtype::<Self>(&self.0)
             }
         }
@@ -87,7 +87,7 @@ macro_rules! impl_strict_struct {
             fn strict_encode<W: $crate::TypedWrite>(
                 &self,
                 writer: W,
-            ) -> ::core::result::Result<W, $crate::WriteError> {
+            ) -> ::core::result::Result<W, $crate::IoError> {
                 writer.write_struct::<Self>(|w| {
                     ::core::result::Result::Ok(w
                         $(.write_field(fname!(stringify!($field)), &self.$field)?)+

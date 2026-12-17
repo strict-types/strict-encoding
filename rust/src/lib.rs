@@ -67,8 +67,9 @@ pub mod stl;
 #[cfg(test)]
 pub(crate) mod test;
 
+pub use amplify::io::IoError;
 pub use embedded::{Byte, DecodeRawLe};
-pub use error::{DecodeError, DeserializeError, ReadError, SerializeError, WriteError};
+pub use error::{DecodeError, DeserializeError, SerializeError};
 pub use ident::{FieldName, Ident, LibName, TypeName, VariantName, IDENT_MAX_LEN};
 pub use primitives::{NumCls, NumInfo, NumSize, Primitive};
 pub use reader::{StrictReader, StructReader, TupleReader};

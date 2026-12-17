@@ -90,7 +90,7 @@ use std::fmt::Debug;
 use std::io;
 
 use strict_encoding::{
-    DecodeError, StrictDecode, StrictEncode, StrictReader, StrictWriter, WriteError,
+    DecodeError, IoError, StrictDecode, StrictEncode, StrictReader, StrictWriter,
 };
 
 /// Failures happening during strict encoding tests of enum encodings.
@@ -467,7 +467,7 @@ where T: StrictEncode + StrictDecode + PartialEq + Debug + Clone
     #[display("Failure during encoding: {0:?}")]
     #[from]
     #[from(io::Error)]
-    EncoderFailure(#[doc = "Encoder error"] WriteError),
+    EncoderFailure(#[doc = "Encoder error"] IoError),
 
     /// Failure during decoding binary representation of enum variant
     #[display(

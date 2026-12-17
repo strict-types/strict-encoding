@@ -27,26 +27,18 @@ use core::marker::PhantomData;
 
 use amplify::confined::U64MAX;
 use amplify::io::traits::Write;
-use amplify::io::{ConfinedWriter, NullIo, WriteCounter};
+use amplify::io::{ConfinedWriter, IoError, NullIo, WriteCounter};
 
 use crate::{
     DefineEnum, DefineStruct, DefineTuple, DefineUnion, FieldName, LibName, StrictEncode,
     StrictEnum, StrictStruct, StrictSum, StrictTuple, StrictUnion, TypeName, TypedParent,
-    TypedWrite, Variant, VariantName, WriteEnum, WriteError, WriteRaw, WriteStruct, WriteTuple,
-    WriteUnion, LIB_EMBEDDED,
+    TypedWrite, Variant, VariantName, WriteEnum, WriteRaw, WriteStruct, WriteTuple, WriteUnion,
+    LIB_EMBEDDED,
 };
 
 impl<W: Write, const MIN: usize, const MAX: usize> WriteRaw for ConfinedWriter<W, MIN, MAX> {
-    fn write_raw<const MAX_LEN: usize>(
-        &mut self,
-        bytes: impl AsRef<[u8]>,
-    ) -> Result<(), WriteError> {
-        let slice = bytes.as_ref();
-        if slice.len() > self.remaining() {
-            return Err(WriteError::MaxLengthExceeded(MAX));
-        }
-        self.write_all(slice)?;
-        Ok(())
+    fn write_raw<const MAX_LEN: usize>(&mut self, bytes: impl AsRef<[u8]>) -> Result<(), IoError> {
+        self.write_all(bytes.as_ref())
     }
 }
 
@@ -107,13 +99,13 @@ impl<W: WriteRaw> TypedWrite for StrictWriter<W> {
 
     fn write_union<T: StrictUnion>(
         self,
-        inner: impl FnOnce(Self::UnionDefiner) -> Result<Self, WriteError>,
-    ) -> Result<Self, WriteError> {
+        inner: impl FnOnce(Self::UnionDefiner) -> Result<Self, IoError>,
+    ) -> Result<Self, IoError> {
         let writer = UnionWriter::with::<T>(self);
         inner(writer)
     }
 
-    fn write_enum<T: StrictEnum>(self, value: T) -> Result<Self, WriteError>
+    fn write_enum<T: StrictEnum>(self, value: T) -> Result<Self, IoError>
     where u8: From<T> {
         let mut writer = UnionWriter::with::<T>(self);
         for (_, name) in T::ALL_VARIANTS {
@@ -126,16 +118,16 @@ impl<W: WriteRaw> TypedWrite for StrictWriter<W> {
 
     fn write_tuple<T: StrictTuple>(
         self,
-        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, WriteError>,
-    ) -> Result<Self, WriteError> {
+        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, IoError>,
+    ) -> Result<Self, IoError> {
         let writer = StructWriter::tuple::<T>(self);
         inner(writer)
     }
 
     fn write_struct<T: StrictStruct>(
         self,
-        inner: impl FnOnce(Self::StructWriter) -> Result<Self, WriteError>,
-    ) -> Result<Self, WriteError> {
+        inner: impl FnOnce(Self::StructWriter) -> Result<Self, IoError>,
+    ) -> Result<Self, IoError> {
         let writer = StructWriter::structure::<T>(self);
         inner(writer)
     }
@@ -204,7 +196,7 @@ impl<W: WriteRaw, P: StrictParent<W>> StructWriter<W, P> {
 
     pub fn into_parent(self) -> P { self.parent }
 
-    fn write_value(mut self, value: &impl StrictEncode) -> Result<Self, WriteError> {
+    fn write_value(mut self, value: &impl StrictEncode) -> Result<Self, IoError> {
         let (mut writer, remnant) = self.parent.into_write_split();
         writer = value.strict_encode(writer)?;
         self.parent = P::from_write_split(writer, remnant);
@@ -240,7 +232,7 @@ impl<W: WriteRaw, P: StrictParent<W>> WriteStruct for StructWriter<W, P> {
         mut self,
         _field: FieldName,
         value: &impl StrictEncode,
-    ) -> Result<Self, WriteError> {
+    ) -> Result<Self, IoError> {
         debug_assert!(self.tuple_fields.is_none(), "using struct method on tuple");
         /* TODO: Propagate information about the fields at the parent
         debug_assert!(
@@ -295,7 +287,7 @@ impl<W: WriteRaw, P: StrictParent<W>> DefineTuple for StructWriter<W, P> {
 
 impl<W: WriteRaw, P: StrictParent<W>> WriteTuple for StructWriter<W, P> {
     type Parent = P;
-    fn write_field(mut self, value: &impl StrictEncode) -> Result<Self, WriteError> {
+    fn write_field(mut self, value: &impl StrictEncode) -> Result<Self, IoError> {
         /* TODO: Propagate information about number of fields at the parent
         assert!(
             self.tuple_fields.expect("writing tuple field to structure") as usize > self.cursor,
@@ -405,7 +397,7 @@ impl<W: WriteRaw> UnionWriter<W> {
         mut self,
         name: VariantName,
         variant_type: VariantType,
-    ) -> Result<Self, WriteError> {
+    ) -> Result<Self, IoError> {
         let (variant, t) =
             self.defined_variant.iter().find(|(f, _)| f.name == name).unwrap_or_else(|| {
                 panic!("variant '{:#}' was not defined in '{}'", name, self.name())
@@ -484,14 +476,14 @@ impl<W: WriteRaw> WriteUnion for UnionWriter<W> {
     type TupleWriter = StructWriter<W, Self>;
     type StructWriter = StructWriter<W, Self>;
 
-    fn write_unit(self, name: VariantName) -> Result<Self, WriteError> {
+    fn write_unit(self, name: VariantName) -> Result<Self, IoError> {
         self._write_variant(name, VariantType::Unit)
     }
     fn write_tuple(
         mut self,
         name: VariantName,
-        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, WriteError>,
-    ) -> Result<Self, WriteError> {
+        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, IoError>,
+    ) -> Result<Self, IoError> {
         self = self._write_variant(name, VariantType::Tuple)?;
         let writer = StructWriter::unnamed(self, true);
         inner(writer)
@@ -499,8 +491,8 @@ impl<W: WriteRaw> WriteUnion for UnionWriter<W> {
     fn write_struct(
         mut self,
         name: VariantName,
-        inner: impl FnOnce(Self::StructWriter) -> Result<Self, WriteError>,
-    ) -> Result<Self, WriteError> {
+        inner: impl FnOnce(Self::StructWriter) -> Result<Self, IoError>,
+    ) -> Result<Self, IoError> {
         self = self._write_variant(name, VariantType::Struct)?;
         let writer = StructWriter::unnamed(self, false);
         inner(writer)
@@ -519,7 +511,7 @@ impl<W: WriteRaw> DefineEnum for UnionWriter<W> {
 
 impl<W: WriteRaw> WriteEnum for UnionWriter<W> {
     type Parent = StrictWriter<W>;
-    fn write_variant(self, name: VariantName) -> Result<Self, WriteError> {
+    fn write_variant(self, name: VariantName) -> Result<Self, IoError> {
         self._write_variant(name, VariantType::Unit)
     }
     fn complete(self) -> Self::Parent { self._complete_write() }
