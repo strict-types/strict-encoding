@@ -467,21 +467,12 @@ impl<C1: RestrictedCharSet, C: RestrictedCharSet, const MIN_LEN: usize, const MA
     const STRICT_LIB_NAME: &'static str = LIB_EMBEDDED;
     fn strict_name() -> Option<TypeName> { None }
 }
-impl<C1: RestrictedCharSet, C: RestrictedCharSet, const MIN_LEN: usize, const MAX_LEN: usize>
-    StrictDumb for RString<C1, C, MIN_LEN, MAX_LEN>
-{
-    fn strict_dumb() -> Self {
-        if MIN_LEN == 0 {
-            return Self::try_from(&[][..]).expect("dumb empty RString");
-        }
-        let mut bytes = Vec::with_capacity(MIN_LEN);
-        bytes.push(C1::strict_dumb().into());
-        bytes.resize(MIN_LEN, C::strict_dumb().into());
-        Self::try_from(bytes).expect("dumb RString")
-    }
-}
-impl<C1: RestrictedCharSet, C: RestrictedCharSet, const MIN_LEN: usize, const MAX_LEN: usize>
-    StrictEncode for RString<C1, C, MIN_LEN, MAX_LEN>
+impl<
+        C1: RestrictedCharSet + StrictEncode + StrictDumb,
+        C: RestrictedCharSet + StrictEncode + StrictDumb,
+        const MIN_LEN: usize,
+        const MAX_LEN: usize,
+    > StrictEncode for RString<C1, C, MIN_LEN, MAX_LEN>
 {
     #[inline]
     fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, IoError> {

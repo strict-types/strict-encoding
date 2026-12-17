@@ -122,8 +122,6 @@ dependencies = [
 [[package]]
 name = "confined"
 version = "0.5.0-beta.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c422c47d9a09344f14109eb01cb0691288f9f244aaa7b28b64178046d4945d2"
 dependencies = [
  "amplify_num",
  "ascii",

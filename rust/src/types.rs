@@ -195,7 +195,7 @@ pub trait StrictUnion: StrictSum + StrictDumb {
 
 pub trait StrictEnum
 where
-    Self: StrictSum + Copy + TryFrom<u8, Error = VariantError<u8>>,
+    Self: StrictSum + Copy + TryFrom<u8>,
     u8: From<Self>,
 {
     fn from_variant_name(name: &VariantName) -> Result<Self, VariantError<&VariantName>> {
@@ -214,7 +214,7 @@ where
             name: Self::strict_name(),
             cls: TypeClass::Enum(Self::ALL_VARIANTS),
             dumb: Self::try_from(Self::ALL_VARIANTS[0].0)
-                .expect("first variant contains invalid value"),
+                .unwrap_or_else(|_| panic!("first variant contains invalid value")),
         }
     }
 }

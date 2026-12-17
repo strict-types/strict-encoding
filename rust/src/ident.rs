@@ -37,41 +37,6 @@ use crate::{
 
 pub const IDENT_MAX_LEN: usize = 100;
 
-const fn is_alpha_lodash(b: u8) -> bool { matches!(b, b'A'..=b'Z' | b'_' | b'a'..=b'z') }
-const fn is_alpha_caps_lodash(b: u8) -> bool { matches!(b, b'A'..=b'Z' | b'_') }
-const fn is_alpha_small_lodash(b: u8) -> bool { matches!(b, b'_' | b'a'..=b'z') }
-const fn is_alphanum_lodash(b: u8) -> bool {
-    matches!(b, b'0'..=b'9' | b'A'..=b'Z' | b'_' | b'a'..=b'z')
-}
-
-fn validate_ident<C1: RestrictedCharSet, C: RestrictedCharSet>(
-    s: &str,
-) -> Result<(), InvalidRString> {
-    let bytes = s.as_bytes();
-    let mut iter = bytes.iter();
-    let Some(&first) = iter.next() else {
-        return Err(InvalidRString::Empty);
-    };
-    if C1::try_from(first).is_err() {
-        return Err(InvalidRString::DisallowedFirst(s.to_owned(), s.chars().next().unwrap_or('?')));
-    }
-    if let Some(pos) = iter.position(|&ch| C::try_from(ch).is_err()) {
-        return Err(InvalidRString::InvalidChar(
-            s.to_owned(),
-            s.chars().nth(pos + 1).unwrap_or('?'),
-            pos + 1,
-        ));
-    }
-    if bytes.len() > IDENT_MAX_LEN {
-        return Err(amplify::confined::Error::Oversize {
-            len: bytes.len(),
-            max_len: IDENT_MAX_LEN,
-        }
-        .into());
-    }
-    Ok(())
-}
-
 struct IdentStr<'a, C1: RestrictedCharSet, C: RestrictedCharSet>(&'a str, PhantomData<(C1, C)>);
 
 impl<C1: RestrictedCharSet, C: RestrictedCharSet> StrictType for IdentStr<'_, C1, C> {
@@ -79,7 +44,11 @@ impl<C1: RestrictedCharSet, C: RestrictedCharSet> StrictType for IdentStr<'_, C1
     fn strict_name() -> Option<TypeName> { None }
 }
 
-impl<C1: RestrictedCharSet, C: RestrictedCharSet> StrictEncode for IdentStr<'_, C1, C> {
+impl<
+        C1: RestrictedCharSet + StrictEncode + StrictDumb,
+        C: RestrictedCharSet + StrictEncode + StrictDumb,
+    > StrictEncode for IdentStr<'_, C1, C>
+{
     #[inline]
     fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, IoError> {
         let sizing = Sizing::new(1, IDENT_MAX_LEN as u64);
@@ -90,7 +59,7 @@ impl<C1: RestrictedCharSet, C: RestrictedCharSet> StrictEncode for IdentStr<'_, 
 }
 
 macro_rules! define_ident {
-    ($ty:ident, $c1:ty, $check_first:ident, $label:literal $(, $sub:ident)?) => {
+    ($ty:ident, $c1:ty, $label:literal $(, $sub:ident)?) => {
         #[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash)]
         pub struct $ty(Cow<'static, str>);
 
@@ -101,12 +70,12 @@ macro_rules! define_ident {
                 if bytes.is_empty() || bytes.len() > IDENT_MAX_LEN {
                     panic!(concat!("invalid ", $label, " length"));
                 }
-                if !$check_first(bytes[0]) {
+                if !<$c1>::contains(bytes[0]) {
                     panic!(concat!("invalid starting character in ", $label));
                 }
                 let mut i = 1;
                 while i < bytes.len() {
-                    if !is_alphanum_lodash(bytes[i]) {
+                    if !AlphaNumLodash::contains(bytes[i]) {
                         panic!(concat!("invalid character in ", $label));
                     }
                     i += 1;
@@ -179,7 +148,7 @@ macro_rules! define_ident {
             type Err = InvalidRString;
             #[inline]
             fn from_str(s: &str) -> Result<Self, Self::Err> {
-                validate_ident::<$c1, AlphaNumLodash>(s)?;
+                RString::<$c1, AlphaNumLodash, 1, IDENT_MAX_LEN>::check_str(s)?;
                 Ok(Self(Cow::Owned(s.to_owned())))
             }
         }
@@ -188,7 +157,7 @@ macro_rules! define_ident {
             type Error = InvalidRString;
             #[inline]
             fn try_from(s: String) -> Result<Self, Self::Error> {
-                validate_ident::<$c1, AlphaNumLodash>(&s)?;
+                RString::<$c1, AlphaNumLodash, 1, IDENT_MAX_LEN>::check_str(&s)?;
                 Ok(Self(Cow::Owned(s)))
             }
         }
@@ -264,11 +233,11 @@ macro_rules! define_ident {
     };
 }
 
-define_ident!(Ident, AlphaLodash, is_alpha_lodash, "identifier");
-define_ident!(TypeName, AlphaCapsLodash, is_alpha_caps_lodash, "type name", subtype);
-define_ident!(FieldName, AlphaSmallLodash, is_alpha_small_lodash, "field name", subtype);
-define_ident!(VariantName, AlphaSmallLodash, is_alpha_small_lodash, "variant name", subtype);
-define_ident!(LibName, AlphaCapsLodash, is_alpha_caps_lodash, "library name", subtype);
+define_ident!(Ident, AlphaLodash, "identifier");
+define_ident!(TypeName, AlphaCapsLodash, "type name", subtype);
+define_ident!(FieldName, AlphaSmallLodash, "field name", subtype);
+define_ident!(VariantName, AlphaSmallLodash, "variant name", subtype);
+define_ident!(LibName, AlphaCapsLodash, "library name", subtype);
 
 #[cfg(test)]
 mod test {

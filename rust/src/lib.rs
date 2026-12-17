@@ -48,7 +48,7 @@ pub use strict_encoding_derive::{
     self as derive, StrictDecode, StrictDumb, StrictEncode, StrictType,
 };
 #[cfg(not(feature = "derive"))]
-use strict_encoding_derive::{self as derive, StrictDecode, StrictDumb, StrictEncode, StrictType};
+use strict_encoding_derive::{StrictDecode, StrictEncode, StrictType};
 
 #[macro_use]
 mod macros;
@@ -66,13 +66,16 @@ pub mod stl;
 #[cfg(test)]
 pub(crate) mod test;
 
+pub use amplify::confined::rstr;
 pub use amplify::io::IoError;
 pub use embedded::{Byte, DecodeRawLe};
 pub use error::{DecodeError, DeserializeError, SerializeError};
 pub use ident::{FieldName, Ident, LibName, TypeName, VariantName, IDENT_MAX_LEN};
 pub use primitives::{NumCls, NumInfo, NumSize, Primitive};
 pub use reader::{StrictReader, StructReader, TupleReader};
-pub use stl::{Bool, InvalidRString, RString, RestrictedCharSet, U1, U2, U3, U4, U5, U6, U7};
+pub use stl::{
+    Bool, CharsetError, InvalidRString, RString, RestrictedCharSet, U1, U2, U3, U4, U5, U6, U7,
+};
 pub use traits::*;
 pub use types::*;
 pub use util::{Sizing, Variant};
