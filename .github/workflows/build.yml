@@ -28,13 +28,23 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo check --workspace --no-default-features
+  no-std:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabi
+      - run: cargo check -p strict_encoding --target thumbv7em-none-eabi --no-default-features
+      - run: cargo check -p strict_encoding --target thumbv7em-none-eabi
+      - run: cargo check -p strict_encoding --target thumbv7em-none-eabi --features serde
   features:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         feature:
-          - float
+          - std
           - derive
           - serde
     steps:
@@ -60,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: [ nightly, beta, stable, 1.77.0 ]
+        toolchain: [ nightly, beta, stable, 1.100.0 ]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master

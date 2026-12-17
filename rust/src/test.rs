@@ -21,10 +21,10 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use std::fmt::Debug;
-use std::io::BufRead;
+use alloc::vec::Vec;
+use core::fmt::Debug;
 
-use amplify::confinement::Confined;
+use amplify::confined::Confined;
 
 use crate::{StrictDecode, StrictEncode, StrictReader, StrictWriter};
 
@@ -41,8 +41,8 @@ pub fn decode<T: StrictDecode + Debug + Eq>(data: impl AsRef<[u8]>) -> T {
 
     let mut reader = StrictReader::in_memory::<MAX>(data);
     let val2 = T::strict_decode(&mut reader).unwrap();
-    let mut cursor = reader.into_cursor();
-    assert!(!cursor.fill_buf().unwrap().is_empty(), "data not entirely consumed");
+    let cursor = reader.into_cursor();
+    assert!(cursor.is_eof(), "data not entirely consumed");
 
     val2
 }

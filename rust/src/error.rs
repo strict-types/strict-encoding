@@ -21,28 +21,79 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use std::io;
-use std::ops::Range;
+use alloc::string::{FromUtf8Error, String};
+use core::ops::Range;
 
-use amplify::{confinement, IoError};
+use amplify::confined;
+
+#[derive(Clone, Eq, PartialEq, Hash, Debug, Display, Error)]
+#[display(doc_comments)]
+pub enum ReadError {
+    /// unexpected end of input stream
+    UnexpectedEof,
+
+    /// attempt to read more than allowed {0} bytes
+    MaxLengthExceeded(usize),
+
+    #[cfg(feature = "std")]
+    #[display(inner)]
+    Io(amplify::io::IoError),
+}
+
+#[cfg(feature = "std")]
+impl From<amplify::io::IoError> for ReadError {
+    fn from(err: amplify::io::IoError) -> Self {
+        if err.kind() == std::io::ErrorKind::UnexpectedEof {
+            Self::UnexpectedEof
+        } else {
+            Self::Io(err)
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl From<std::io::Error> for ReadError {
+    fn from(err: std::io::Error) -> Self {
+        if err.kind() == std::io::ErrorKind::UnexpectedEof {
+            Self::UnexpectedEof
+        } else {
+            Self::Io(err.into())
+        }
+    }
+}
+
+#[derive(Clone, Eq, PartialEq, Hash, Debug, Display, Error)]
+#[cfg_attr(feature = "std", derive(From))]
+#[display(doc_comments)]
+pub enum WriteError {
+    /// attempt to write more than allowed {0} bytes
+    MaxLengthExceeded(usize),
+
+    #[cfg(feature = "std")]
+    #[display(inner)]
+    #[from]
+    #[from(std::io::Error)]
+    Io(amplify::io::IoError),
+}
 
 #[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
 #[display(doc_comments)]
 pub enum DecodeError {
     #[display(inner)]
-    #[from(io::Error)]
-    Io(IoError),
+    #[from]
+    #[cfg_attr(feature = "std", from(std::io::Error), from(amplify::io::IoError))]
+    Read(ReadError),
 
     /// confinement requirements are not satisfied. Specifically, {0}
     #[from]
-    Confinement(confinement::Error),
+    Confinement(confined::Error),
 
     /// non-zero natural number can't have a value equal to zero.
     ZeroNatural,
 
     /// string data are not in valid UTF-8 encoding.\nDetails: {0}
     #[from]
-    Utf8(std::string::FromUtf8Error),
+    Utf8(FromUtf8Error),
 
     /// string data are not in valid UTF-8 encoding.\nDetails: {0}
     #[from]
@@ -80,12 +131,13 @@ pub enum DecodeError {
 #[display(doc_comments)]
 pub enum SerializeError {
     #[display(inner)]
-    #[from(io::Error)]
-    Io(IoError),
+    #[from]
+    #[cfg_attr(feature = "std", from(std::io::Error), from(amplify::io::IoError))]
+    Write(WriteError),
 
     /// confinement requirements are not satisfied. Specifically, {0}
     #[from]
-    Confinement(confinement::Error),
+    Confinement(confined::Error),
 }
 
 #[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
@@ -93,7 +145,8 @@ pub enum SerializeError {
 pub enum DeserializeError {
     #[display(inner)]
     #[from]
-    #[from(io::Error)]
+    #[from(ReadError)]
+    #[cfg_attr(feature = "std", from(std::io::Error), from(amplify::io::IoError))]
     Decode(DecodeError),
 
     /// data are not entirely consumed during strict deserialize operation

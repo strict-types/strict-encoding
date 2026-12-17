@@ -21,10 +21,12 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use std::any;
-use std::collections::BTreeSet;
-use std::fmt::{Debug, Display};
-use std::marker::PhantomData;
+use alloc::collections::BTreeSet;
+use alloc::string::String;
+use alloc::vec;
+use core::any;
+use core::fmt::{Debug, Display};
+use core::marker::PhantomData;
 
 use crate::{LibName, TypeName, VariantName};
 
@@ -236,7 +238,7 @@ pub struct TypeInfo<T: StrictType> {
 
 #[cfg(test)]
 mod test {
-    use amplify::confinement::TinyVec;
+    use amplify::confined::TinyVec;
 
     use super::*;
 

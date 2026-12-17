@@ -8,10 +8,10 @@ version = "2.9.1"
 authors = ["Dr Maxim Orlovsky <orlovsky@ubideco.org>"]
 homepage = "https://strict-types.org"
 repository = "https://github.com/strict-types/strict-encoding"
-rust-version = "1.77.0"
+rust-version = "1.100.0"
 edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-amplify = { version = "4.9.0" }
-serde = { version = "1", features = ["derive"] }
+amplify = { version = "5.0.0-beta.3", default-features = false }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }

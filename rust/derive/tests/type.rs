@@ -25,12 +25,11 @@
 #![allow(unused_braces)]
 
 #[macro_use]
-extern crate amplify;
-#[macro_use]
 extern crate strict_encoding_derive;
 
 mod common;
 
+use amplify::confined::small_vec;
 use strict_encoding::{
     tn, StrictDeserialize, StrictSerialize, StrictStruct, StrictSum, StrictType,
 };

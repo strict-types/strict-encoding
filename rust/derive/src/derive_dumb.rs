@@ -21,119 +21,102 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use amplify_syn::{DeriveInner, Field, FieldKind, Items, NamedField, Variant};
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use syn::{Error, Result};
 
-use crate::params::{FieldAttr, StrictDerive, VariantAttr};
+use crate::params::{DataInner, FieldAttr, ParsedFields, StrictDerive};
 
-struct DeriveDumb<'a>(&'a StrictDerive);
-
-impl StrictDerive {
-    pub fn derive_dumb(&self) -> Result<TokenStream2> {
-        self.data.derive(&self.conf.strict_crate, &ident!(StrictDumb), &DeriveDumb(self))
+fn field_dumb_expr(attr: &FieldAttr, crate_name: &syn::Path) -> TokenStream2 {
+    match (&attr.dumb, attr.skip) {
+        (Some(val), _) => quote! { #val },
+        (None, true) => quote! { ::core::default::Default::default() },
+        (None, false) => quote! { #crate_name::StrictDumb::strict_dumb() },
     }
 }
 
-impl DeriveInner for DeriveDumb<'_> {
-    fn derive_unit_inner(&self) -> Result<TokenStream2> {
-        Ok(quote! {
-            fn strict_dumb() -> Self {
-                Self()
-            }
-        })
-    }
+impl StrictDerive {
+    pub fn derive_dumb(&self) -> Result<TokenStream2> {
+        self.reject_unsupported("StrictDumb")?;
 
-    fn derive_struct_inner(&self, fields: &Items<NamedField>) -> Result<TokenStream2> {
-        if let Some(ref dumb_expr) = self.0.conf.dumb {
-            return Ok(quote! {
+        let crate_name = &self.conf.strict_crate;
+
+        let body = if let Some(ref dumb_expr) = self.conf.dumb {
+            quote! {
                 fn strict_dumb() -> Self {
                     #dumb_expr
                 }
-            });
-        }
-
-        let crate_name = &self.0.conf.strict_crate;
-        let trait_name = quote!(#crate_name::StrictDumb);
-
-        let mut items = Vec::with_capacity(fields.len());
-        for named in fields {
-            let attr = FieldAttr::with(named.field.attr.clone(), FieldKind::Named)?;
-            let name = &named.name;
-            items.push(match attr.dumb {
-                None => quote! { #name: StrictDumb::strict_dumb() },
-                Some(dumb_value) => quote! { #name: #dumb_value },
-            });
-        }
-
-        Ok(quote! {
-            fn strict_dumb() -> Self {
-                use #trait_name;
-                Self {
-                    #( #items ),*
+            }
+        } else {
+            match &self.inner {
+                DataInner::Struct(ParsedFields::Unit) => quote! {
+                    fn strict_dumb() -> Self {
+                        Self
+                    }
+                },
+                DataInner::Struct(ParsedFields::Named(fields)) => {
+                    let items = fields.iter().map(|named| {
+                        let name = &named.name;
+                        let expr = field_dumb_expr(&named.attr, crate_name);
+                        quote! { #name: #expr }
+                    });
+                    quote! {
+                        fn strict_dumb() -> Self {
+                            Self {
+                                #( #items ),*
+                            }
+                        }
+                    }
                 }
-            }
-        })
-    }
-
-    fn derive_tuple_inner(&self, fields: &Items<Field>) -> Result<TokenStream2> {
-        if let Some(ref dumb_expr) = self.0.conf.dumb {
-            return Ok(quote! {
-                fn strict_dumb() -> Self {
-                    #dumb_expr
+                DataInner::Struct(ParsedFields::Unnamed(fields)) => {
+                    let items = fields.iter().map(|field| field_dumb_expr(&field.attr, crate_name));
+                    quote! {
+                        fn strict_dumb() -> Self {
+                            Self(#( #items ),*)
+                        }
+                    }
                 }
-            });
-        }
-
-        let crate_name = &self.0.conf.strict_crate;
-        let trait_name = quote!(#crate_name::StrictDumb);
-
-        let mut items = Vec::with_capacity(fields.len());
-        for field in fields {
-            let attr = FieldAttr::with(field.attr.clone(), FieldKind::Unnamed)?;
-            items.push(match attr.dumb {
-                None => quote! { StrictDumb::strict_dumb() },
-                Some(dumb_value) => quote! { #dumb_value },
-            });
-        }
-
-        Ok(quote! {
-            fn strict_dumb() -> Self {
-                use #trait_name;
-                Self(#( #items ),*)
-            }
-        })
-    }
-
-    fn derive_enum_inner(&self, variants: &Items<Variant>) -> Result<TokenStream2> {
-        if let Some(ref dumb_expr) = self.0.conf.dumb {
-            return Ok(quote! {
-                fn strict_dumb() -> Self {
-                    #dumb_expr
+                DataInner::Enum { variants, .. } => {
+                    let dumb_variant = variants
+                        .iter()
+                        .rfind(|var| var.attr.dumb)
+                        .map(|var| {
+                            let name = &var.name;
+                            match &var.fields {
+                                ParsedFields::Unit => quote! { Self::#name },
+                                ParsedFields::Named(fields) => {
+                                    let items = fields.iter().map(|named| {
+                                        let fname = &named.name;
+                                        let expr = field_dumb_expr(&named.attr, crate_name);
+                                        quote! { #fname: #expr }
+                                    });
+                                    quote! { Self::#name { #( #items ),* } }
+                                }
+                                ParsedFields::Unnamed(fields) => {
+                                    let items = fields
+                                        .iter()
+                                        .map(|field| field_dumb_expr(&field.attr, crate_name));
+                                    quote! { Self::#name(#( #items ),*) }
+                                }
+                            }
+                        })
+                        .ok_or_else(|| {
+                            Error::new(
+                                Span::call_site(),
+                                "enum must mark one of its variants with `#[strict_type(dumb)]` \
+                                 attribute, or provide a dumb value in eponym attribute at \
+                                 container level",
+                            )
+                        })?;
+                    quote! {
+                        fn strict_dumb() -> Self {
+                            #dumb_variant
+                        }
+                    }
                 }
-            });
-        }
-
-        let mut dumb_variant = None;
-        for variant in variants {
-            let attr = VariantAttr::try_from(variant.attr.clone())?;
-            let name = &variant.name;
-            if attr.dumb {
-                dumb_variant = Some(quote! { Self::#name });
+                DataInner::Union | DataInner::Uninhabited => unreachable!(),
             }
-        }
-        let dumb_variant = dumb_variant.ok_or_else(|| {
-            Error::new(
-                Span::call_site(),
-                "enum must mark one of its variants with `#[strict_type(dumb)]` attribute, or \
-                 provide a dumb value in eponym attribute at container level",
-            )
-        })?;
+        };
 
-        Ok(quote! {
-            fn strict_dumb() -> Self {
-                #dumb_variant
-            }
-        })
+        Ok(self.impl_trait(quote!(StrictDumb), body))
     }
 }

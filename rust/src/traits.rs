@@ -21,16 +21,17 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use std::io::{BufRead, Seek};
-use std::marker::PhantomData;
-use std::{fs, io};
+use alloc::vec::Vec;
+use core::marker::PhantomData;
 
-use amplify::confinement::{Collection, Confined};
+use amplify::confined::{Confined, ItemLen, U24MAX};
 use amplify::num::u24;
 use amplify::Wrapper;
 
-use super::{DecodeError, DecodeRawLe, VariantName};
+use super::{DecodeError, DecodeRawLe, ReadError, VariantName, WriteError};
+#[cfg(feature = "std")]
 use crate::reader::StreamReader;
+#[cfg(feature = "std")]
 use crate::writer::StreamWriter;
 use crate::{
     DeserializeError, FieldName, Primitive, SerializeError, Sizing, StrictDumb, StrictEnum,
@@ -40,15 +41,18 @@ use crate::{
 pub trait TypedParent: Sized {}
 
 pub trait WriteRaw {
-    fn write_raw<const MAX_LEN: usize>(&mut self, bytes: impl AsRef<[u8]>) -> io::Result<()>;
-    fn write_raw_array<const LEN: usize>(&mut self, raw: [u8; LEN]) -> io::Result<()> {
+    fn write_raw<const MAX_LEN: usize>(
+        &mut self,
+        bytes: impl AsRef<[u8]>,
+    ) -> Result<(), WriteError>;
+    fn write_raw_array<const LEN: usize>(&mut self, raw: [u8; LEN]) -> Result<(), WriteError> {
         self.write_raw::<LEN>(raw)
     }
-    fn write_raw_len<const MAX_LEN: usize>(&mut self, len: usize) -> io::Result<()> {
+    fn write_raw_len<const MAX_LEN: usize>(&mut self, len: usize) -> Result<(), WriteError> {
         match MAX_LEN {
             tiny if tiny <= u8::MAX as usize => self.write_raw_array((len as u8).to_le_bytes()),
             small if small <= u16::MAX as usize => self.write_raw_array((len as u16).to_le_bytes()),
-            medium if medium <= u24::MAX.into_usize() => {
+            medium if medium <= U24MAX => {
                 self.write_raw_array((u24::with(len as u32)).to_le_bytes())
             }
             large if large <= u32::MAX as usize => self.write_raw_array((len as u32).to_le_bytes()),
@@ -59,7 +63,10 @@ pub trait WriteRaw {
 }
 
 impl<T: WriteRaw> WriteRaw for &mut T {
-    fn write_raw<const MAX_LEN: usize>(&mut self, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    fn write_raw<const MAX_LEN: usize>(
+        &mut self,
+        bytes: impl AsRef<[u8]>,
+    ) -> Result<(), WriteError> {
         (*self).write_raw::<MAX_LEN>(bytes)
     }
 }
@@ -76,19 +83,19 @@ pub trait TypedWrite: Sized {
 
     fn write_union<T: StrictUnion>(
         self,
-        inner: impl FnOnce(Self::UnionDefiner) -> io::Result<Self>,
-    ) -> io::Result<Self>;
-    fn write_enum<T: StrictEnum>(self, value: T) -> io::Result<Self>
+        inner: impl FnOnce(Self::UnionDefiner) -> Result<Self, WriteError>,
+    ) -> Result<Self, WriteError>;
+    fn write_enum<T: StrictEnum>(self, value: T) -> Result<Self, WriteError>
     where u8: From<T>;
     fn write_tuple<T: StrictTuple>(
         self,
-        inner: impl FnOnce(Self::TupleWriter) -> io::Result<Self>,
-    ) -> io::Result<Self>;
+        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, WriteError>,
+    ) -> Result<Self, WriteError>;
     fn write_struct<T: StrictStruct>(
         self,
-        inner: impl FnOnce(Self::StructWriter) -> io::Result<Self>,
-    ) -> io::Result<Self>;
-    fn write_newtype<T: StrictTuple>(self, value: &impl StrictEncode) -> io::Result<Self> {
+        inner: impl FnOnce(Self::StructWriter) -> Result<Self, WriteError>,
+    ) -> Result<Self, WriteError>;
+    fn write_newtype<T: StrictTuple>(self, value: &impl StrictEncode) -> Result<Self, WriteError> {
         self.write_tuple::<T>(|writer| Ok(writer.write_field(value)?.complete()))
     }
 
@@ -131,7 +138,7 @@ pub trait TypedWrite: Sized {
     unsafe fn write_string<const MAX_LEN: usize>(
         mut self,
         bytes: impl AsRef<[u8]>,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, WriteError> {
         self.raw_writer().write_raw_len::<MAX_LEN>(bytes.as_ref().len())?;
         self.raw_writer().write_raw::<MAX_LEN>(bytes)?;
         Ok(self)
@@ -139,10 +146,10 @@ pub trait TypedWrite: Sized {
 
     /// Vec and sets - excluding strings, written by [`Self::write_string`].
     #[doc(hidden)]
-    unsafe fn write_collection<C: Collection, const MIN_LEN: usize, const MAX_LEN: usize>(
+    unsafe fn write_collection<C: ItemLen, const MIN_LEN: usize, const MAX_LEN: usize>(
         mut self,
         col: &Confined<C, MIN_LEN, MAX_LEN>,
-    ) -> io::Result<Self>
+    ) -> Result<Self, WriteError>
     where
         for<'a> &'a C: IntoIterator,
         for<'a> <&'a C as IntoIterator>::Item: StrictEncode,
@@ -158,15 +165,15 @@ pub trait TypedWrite: Sized {
 }
 
 pub trait ReadRaw {
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> io::Result<Vec<u8>>;
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, ReadError>;
 
-    fn read_raw_array<const LEN: usize>(&mut self) -> io::Result<[u8; LEN]>;
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], ReadError>;
 
     fn read_raw_len<const MAX_LEN: usize>(&mut self) -> Result<usize, DecodeError> {
         Ok(match MAX_LEN {
             tiny if tiny <= u8::MAX as usize => u8::decode_raw_le(self)? as usize,
             small if small <= u16::MAX as usize => u16::decode_raw_le(self)? as usize,
-            medium if medium <= u24::MAX.into_usize() => u24::decode_raw_le(self)?.into_usize(),
+            medium if medium <= U24MAX => u24::decode_raw_le(self)?.to_u32() as usize,
             large if large <= u32::MAX as usize => u32::decode_raw_le(self)? as usize,
             huge if huge <= u64::MAX as usize => u64::decode_raw_le(self)? as usize,
             _ => unreachable!("confined collections larger than u64::MAX must not exist"),
@@ -175,11 +182,11 @@ pub trait ReadRaw {
 }
 
 impl<T: ReadRaw> ReadRaw for &mut T {
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> io::Result<Vec<u8>> {
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, ReadError> {
         (*self).read_raw::<MAX_LEN>(len)
     }
 
-    fn read_raw_array<const LEN: usize>(&mut self) -> io::Result<[u8; LEN]> {
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], ReadError> {
         (*self).read_raw_array::<LEN>()
     }
 }
@@ -239,7 +246,7 @@ pub trait DefineTuple: Sized {
 
 pub trait WriteTuple: Sized {
     type Parent: TypedParent;
-    fn write_field(self, value: &impl StrictEncode) -> io::Result<Self>;
+    fn write_field(self, value: &impl StrictEncode) -> Result<Self, WriteError>;
     fn complete(self) -> Self::Parent;
 }
 
@@ -255,7 +262,7 @@ pub trait DefineStruct: Sized {
 
 pub trait WriteStruct: Sized {
     type Parent: TypedParent;
-    fn write_field(self, name: FieldName, value: &impl StrictEncode) -> io::Result<Self>;
+    fn write_field(self, name: FieldName, value: &impl StrictEncode) -> Result<Self, WriteError>;
     fn complete(self) -> Self::Parent;
 }
 
@@ -272,7 +279,7 @@ pub trait DefineEnum: Sized {
 
 pub trait WriteEnum: Sized {
     type Parent: TypedWrite;
-    fn write_variant(self, name: VariantName) -> io::Result<Self>;
+    fn write_variant(self, name: VariantName) -> Result<Self, WriteError>;
     fn complete(self) -> Self::Parent;
 }
 
@@ -305,20 +312,24 @@ pub trait WriteUnion: Sized {
     type TupleWriter: WriteTuple<Parent = Self>;
     type StructWriter: WriteStruct<Parent = Self>;
 
-    fn write_unit(self, name: VariantName) -> io::Result<Self>;
-    fn write_newtype(self, name: VariantName, value: &impl StrictEncode) -> io::Result<Self> {
+    fn write_unit(self, name: VariantName) -> Result<Self, WriteError>;
+    fn write_newtype(
+        self,
+        name: VariantName,
+        value: &impl StrictEncode,
+    ) -> Result<Self, WriteError> {
         self.write_tuple(name, |writer| Ok(writer.write_field(value)?.complete()))
     }
     fn write_tuple(
         self,
         name: VariantName,
-        inner: impl FnOnce(Self::TupleWriter) -> io::Result<Self>,
-    ) -> io::Result<Self>;
+        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, WriteError>,
+    ) -> Result<Self, WriteError>;
     fn write_struct(
         self,
         name: VariantName,
-        inner: impl FnOnce(Self::StructWriter) -> io::Result<Self>,
-    ) -> io::Result<Self>;
+        inner: impl FnOnce(Self::StructWriter) -> Result<Self, WriteError>,
+    ) -> Result<Self, WriteError>;
 
     fn complete(self) -> Self::Parent;
 }
@@ -351,8 +362,8 @@ pub trait ReadUnion: Sized {
 }
 
 pub trait StrictEncode: StrictType {
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> io::Result<W>;
-    fn strict_write(&self, writer: impl WriteRaw) -> io::Result<()> {
+    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, WriteError>;
+    fn strict_write(&self, writer: impl WriteRaw) -> Result<(), WriteError> {
         let w = StrictWriter::with(writer);
         self.strict_encode(w)?;
         Ok(())
@@ -368,13 +379,13 @@ pub trait StrictDecode: StrictType {
 }
 
 impl<T: StrictEncode> StrictEncode for &T {
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> io::Result<W> {
+    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, WriteError> {
         (*self).strict_encode(writer)
     }
 }
 
 impl<T> StrictEncode for PhantomData<T> {
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> io::Result<W> { Ok(writer) }
+    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, WriteError> { Ok(writer) }
 }
 
 impl<T> StrictDecode for PhantomData<T> {
@@ -383,7 +394,7 @@ impl<T> StrictDecode for PhantomData<T> {
 
 // TODO: Provide max length as a trait-level const
 pub trait StrictSerialize: StrictEncode {
-    fn strict_serialized_len<const MAX: usize>(&self) -> io::Result<usize> {
+    fn strict_serialized_len<const MAX: usize>(&self) -> Result<usize, WriteError> {
         let counter = StrictWriter::counter::<MAX>();
         Ok(self.strict_encode(counter)?.unbox().unconfine().count)
     }
@@ -396,16 +407,21 @@ pub trait StrictSerialize: StrictEncode {
         Confined::<Vec<u8>, 0, MAX>::try_from(data).map_err(SerializeError::from)
     }
 
-    fn strict_serialize<const MAX: usize>(&self, write: impl io::Write) -> Result<(), io::Error> {
+    #[cfg(feature = "std")]
+    fn strict_serialize<const MAX: usize>(
+        &self,
+        write: impl std::io::Write,
+    ) -> Result<(), WriteError> {
         let writer = StreamWriter::new::<MAX>(write);
         self.strict_write(writer)
     }
 
+    #[cfg(feature = "std")]
     fn strict_serialize_to_file<const MAX: usize>(
         &self,
         path: impl AsRef<std::path::Path>,
     ) -> Result<(), SerializeError> {
-        let file = fs::File::create(path)?;
+        let file = std::fs::File::create(path)?;
         // TODO: Do FileWriter
         let file = StrictWriter::with(StreamWriter::new::<MAX>(file));
         self.strict_encode(file)?;
@@ -419,33 +435,38 @@ pub trait StrictDeserialize: StrictDecode {
     ) -> Result<Self, DeserializeError> {
         let mut reader = StrictReader::in_memory::<MAX>(ast_data);
         let me = Self::strict_decode(&mut reader)?;
-        let mut cursor = reader.into_cursor();
-        if !cursor.fill_buf()?.is_empty() {
+        let cursor = reader.into_cursor();
+        if !cursor.is_eof() {
             return Err(DeserializeError::DataNotEntirelyConsumed);
         }
         Ok(me)
     }
 
+    #[cfg(feature = "std")]
     fn strict_deserialize<const MAX: usize>(
-        mut read: impl io::Read,
+        mut read: impl std::io::Read,
     ) -> Result<Self, DeserializeError> {
         let reader = StreamReader::new::<MAX>(&mut read);
         let me = Self::strict_read(reader)?;
-        match read.read_exact(&mut [0u8; 0]) {
-            Err(_) => Ok(me),
-            Ok(_) => Err(DeserializeError::DataNotEntirelyConsumed),
+        match read.read_exact(&mut [0u8; 1]) {
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => Ok(me),
+            Err(err) => Err(err.into()),
+            Ok(()) => Err(DeserializeError::DataNotEntirelyConsumed),
         }
     }
 
+    #[cfg(feature = "std")]
     fn strict_deserialize_from_file<const MAX: usize>(
         path: impl AsRef<std::path::Path>,
     ) -> Result<Self, DeserializeError> {
-        let file = fs::File::open(path)?;
+        use std::io::Seek;
+
+        let file = std::fs::File::open(path)?;
         // TODO: Do FileReader
         let mut reader = StrictReader::with(StreamReader::new::<MAX>(file));
         let me = Self::strict_decode(&mut reader)?;
         let mut file = reader.unbox().unconfine();
-        if file.stream_position()? != file.seek(io::SeekFrom::End(0))? {
+        if file.stream_position()? != file.seek(std::io::SeekFrom::End(0))? {
             return Err(DeserializeError::DataNotEntirelyConsumed);
         }
         Ok(me)

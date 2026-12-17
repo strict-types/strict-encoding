@@ -45,16 +45,19 @@ macro_rules! impl_strict_newtype {
             const FIELD_COUNT: u8 = 1;
         }
         impl $crate::StrictEncode for $ty {
-            fn strict_encode<W: $crate::TypedWrite>(&self, writer: W) -> ::std::io::Result<W> {
+            fn strict_encode<W: $crate::TypedWrite>(
+                &self,
+                writer: W,
+            ) -> ::core::result::Result<W, $crate::WriteError> {
                 writer.write_newtype::<Self>(&self.0)
             }
         }
         impl $crate::StrictDecode for $ty {
             fn strict_decode(
                 reader: &mut impl $crate::TypedRead,
-            ) -> Result<Self, $crate::DecodeError> {
+            ) -> ::core::result::Result<Self, $crate::DecodeError> {
                 use $crate::ReadTuple;
-                reader.read_tuple(|r| Ok(Self(r.read_field()?)))
+                reader.read_tuple(|r| ::core::result::Result::Ok(Self(r.read_field()?)))
             }
         }
     };
@@ -81,19 +84,24 @@ macro_rules! impl_strict_struct {
             const ALL_FIELDS: &'static [&'static str] = &[$(stringify!($field)),+];
         }
         impl $crate::StrictEncode for $ty {
-            fn strict_encode<W: $crate::TypedWrite>(&self, writer: W) -> io::Result<W> {
+            fn strict_encode<W: $crate::TypedWrite>(
+                &self,
+                writer: W,
+            ) -> ::core::result::Result<W, $crate::WriteError> {
                 writer.write_struct::<Self>(|w| {
-                    Ok(w
+                    ::core::result::Result::Ok(w
                         $(.write_field(fname!(stringify!($field)), &self.$field)?)+
                         .complete())
                 })
             }
         }
         impl $crate::StrictDecode for $ty {
-            fn strict_decode(reader: &mut impl $crate::TypedRead) -> Result<Self, $crate::DecodeError> {
+            fn strict_decode(
+                reader: &mut impl $crate::TypedRead,
+            ) -> ::core::result::Result<Self, $crate::DecodeError> {
                 reader.read_struct(|r| {
                     $(let $field = r.read_field(fname!(stringify!($field)))?;)+
-                    Ok(Self { $($field),+ })
+                    ::core::result::Result::Ok(Self { $($field),+ })
                 })
             }
         }
@@ -109,7 +117,7 @@ macro_rules! ident {
         $crate::Ident::try_from($name).expect("hardcoded parameter is not a valid identifier name")
     };
     ($fmt:literal, $($arg:expr),+) => {{
-        $crate::Ident::try_from(format!($fmt, $($arg),+))
+        $crate::Ident::try_from(::alloc::format!($fmt, $($arg),+))
             .unwrap_or_else(|_| panic!("invalid identifier from formatter"))
     }};
 }
@@ -122,8 +130,8 @@ macro_rules! tn {
     ($name:expr) => {
         $crate::TypeName::try_from($name).expect("hardcoded parameter is not a valid type name")
     };
-    ($name:literal, $($arg:expr),+) => {{
-        $crate::Ident::try_from(format!($fmt, $($arg),+))
+    ($fmt:literal, $($arg:expr),+) => {{
+        $crate::TypeName::try_from(::alloc::format!($fmt, $($arg),+))
             .unwrap_or_else(|_| panic!("invalid type name from formatter"))
     }};
 }

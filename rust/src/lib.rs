@@ -30,7 +30,17 @@
     //dead_code,
     //missing_docs
 )]
-#![cfg_attr(docsrs, feature(doc_auto_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+extern crate core;
+
+#[macro_use]
+extern crate amplify;
+#[cfg(feature = "serde")]
+#[macro_use]
+extern crate serde;
 
 #[cfg(feature = "derive")]
 pub use derive::{StrictDecode, StrictDumb, StrictEncode, StrictType};
@@ -40,12 +50,6 @@ use derive::{StrictDecode, StrictDumb, StrictEncode, StrictType};
 pub use strict_encoding_derive as derive;
 #[cfg(not(feature = "derive"))]
 use strict_encoding_derive as derive;
-
-#[macro_use]
-extern crate amplify;
-#[cfg(feature = "serde")]
-#[macro_use]
-extern crate serde;
 
 #[macro_use]
 mod macros;
@@ -64,16 +68,17 @@ pub mod stl;
 pub(crate) mod test;
 
 pub use embedded::{Byte, DecodeRawLe};
-pub use error::{DecodeError, DeserializeError, SerializeError};
+pub use error::{DecodeError, DeserializeError, ReadError, SerializeError, WriteError};
 pub use ident::{FieldName, Ident, LibName, TypeName, VariantName, IDENT_MAX_LEN};
 pub use primitives::{NumCls, NumInfo, NumSize, Primitive};
-pub use reader::{ConfinedReader, StreamReader, StrictReader};
+pub use reader::{ConfinedReader, Cursor, ReadCounter, StreamReader, StrictReader};
 pub use stl::{Bool, InvalidRString, RString, RestrictedCharSet, U1, U2, U3, U4, U5, U6, U7};
 pub use traits::*;
 pub use types::*;
 pub use util::{Sizing, Variant};
 pub use writer::{
-    SplitParent, StreamWriter, StrictParent, StrictWriter, StructWriter, UnionWriter,
+    ConfinedWriter, Sink, SplitParent, StreamWriter, StrictParent, StrictWriter, StructWriter,
+    UnionWriter, WriteCounter,
 };
 
 #[deprecated(since = "2.2.0", note = "use LIB_EMBEDDED")]

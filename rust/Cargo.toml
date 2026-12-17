@@ -14,23 +14,16 @@ readme = "README.md"
 exclude = ["derive", "test_helpers"]
 
 [dependencies]
-amplify = { workspace = true, features = ["proc_attr"] }
-strict_encoding_derive = { version = "2.8.0", path = "derive" }
+amplify = { workspace = true, features = ["alloc", "derive", "ascii", "hex"] }
+strict_encoding_derive = { version = "2.9.1", path = "derive" }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
-amplify = { workspace = true, features = ["proc_attr", "hex"] }
+amplify = { workspace = true, features = ["std", "derive", "ascii", "hex"] }
 ciborium = "0.2.2"
-half = "<2.5.0"
 serde_json = "1.0.140"
 serde_yaml = "0.9.34"
 strict_encoding_test = { path = "./test_helpers" }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
-rand = { version = "0.9.1", optional = true }
-getrandom = { version = "0.3", features = ["wasm_js"] }
-getrandom2 = { package = "getrandom", version = "0.2", features = ["js"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
@@ -40,15 +33,15 @@ default = [
     "derive"
 ]
 all = [
-    "float",
+    "std",
     "derive",
     "serde"
 ]
-derive = []
-float = [
-    "amplify/apfloat",
+std = [
+    "amplify/std",
+    "serde?/std"
 ]
-half = [] # TODO: Remove this with major version update
+derive = []
 serde = [
     "dep:serde",
     "amplify/serde"

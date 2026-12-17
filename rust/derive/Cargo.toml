@@ -17,12 +17,12 @@ proc-macro = true
 
 [dependencies]
 quote = "1"
-syn = { version = "1", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 proc-macro2 = "1"
-amplify_syn = "2.0.1"
+amplify_syn = "3.0.0-beta.1"
 heck = "0.5.0"
 
 [dev-dependencies]
 strict_encoding = { path = ".." }
 strict_encoding_test = { path = "../test_helpers" }
-amplify = { workspace = true }
+amplify = { workspace = true, features = ["std", "derive", "hex"] }

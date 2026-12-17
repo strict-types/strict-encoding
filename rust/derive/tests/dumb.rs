@@ -22,14 +22,14 @@
 // the License.
 
 // Caused by an imperfection of rust compiler in parsing proc macro args
-#![allow(unused_braces)]
+#![allow(unused_braces, dead_code)]
 
 #[macro_use]
 extern crate amplify;
 
 mod common;
 
-use amplify::confinement::Confined;
+use amplify::confined::Confined;
 use strict_encoding::{StrictDecode, StrictDumb, StrictEncode, StrictType};
 
 const TEST_LIB: &str = "TestLib";

@@ -21,10 +21,8 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use std::fmt::{self, Display, Formatter, Write};
-use std::hash::Hash;
-
-use amplify::Wrapper;
+use core::fmt::{self, Display, Formatter, Write};
+use core::hash::Hash;
 
 use crate::STRICT_TYPES_LIB;
 
@@ -238,7 +236,7 @@ impl NumSize {
     pub(super) const fn from_bytes(bytes: u16) -> Self {
         NumSize(if bytes < 0x20 {
             NumSizeInner::Bytes(bytes as u8)
-        } else if bytes % 16 != 0 {
+        } else if !bytes.is_multiple_of(16) {
             unreachable!()
         } else {
             NumSizeInner::Factored((bytes / 16 - 2) as u8)

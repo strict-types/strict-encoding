@@ -23,21 +23,24 @@
 
 #![allow(non_camel_case_types, unused_imports)]
 
-use std::borrow::Borrow;
-use std::fmt::{Debug, Display, Formatter};
-use std::marker::PhantomData;
-use std::ops::Deref;
-use std::str::FromStr;
-use std::{any, io};
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::any;
+use core::borrow::Borrow;
+use core::fmt::{self, Debug, Display, Formatter};
+use core::marker::PhantomData;
+use core::ops::Deref;
+use core::str::FromStr;
 
 use amplify::ascii::{AsAsciiStrError, AsciiChar, AsciiString, FromAsciiError};
-use amplify::confinement;
-use amplify::confinement::Confined;
+use amplify::confined::{self, Confined};
 use amplify::num::{u1, u2, u3, u4, u5, u6, u7};
 
 use crate::{
     type_name, DecodeError, StrictDecode, StrictDumb, StrictEncode, StrictEnum, StrictSum,
-    StrictType, TypeName, TypedRead, TypedWrite, VariantError, LIB_NAME_STD,
+    StrictType, TypeName, TypedRead, TypedWrite, VariantError, WriteError, LIB_NAME_STD,
 };
 
 // TODO: Move RString and related ASCII types to amplify library
@@ -60,7 +63,7 @@ pub enum InvalidRString {
 
     /// string has invalid length.
     #[from]
-    Confinement(confinement::Error),
+    Confinement(confined::Error),
 }
 
 impl<O> From<FromAsciiError<O>> for InvalidRString {
@@ -73,7 +76,6 @@ pub trait RestrictedCharSet:
 }
 
 #[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash)]
-#[cfg_attr(feature = "serde", derive(Serialize), serde(transparent))]
 pub struct RString<
     C1: RestrictedCharSet,
     C: RestrictedCharSet = C1,
@@ -206,7 +208,7 @@ impl<C1: RestrictedCharSet, C: RestrictedCharSet, const MIN: usize, const MAX: u
 impl<C1: RestrictedCharSet, C: RestrictedCharSet, const MIN: usize, const MAX: usize> Debug
     for RString<C1, C, MIN, MAX>
 {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let c = type_name::<C>();
         let c1 = type_name::<C>();
         let c = if c == c1 { c.to_owned() } else { format!("{c1}, {c}") };
@@ -217,23 +219,34 @@ impl<C1: RestrictedCharSet, C: RestrictedCharSet, const MIN: usize, const MAX: u
 impl<C1: RestrictedCharSet, C: RestrictedCharSet, const MIN: usize, const MAX: usize> Display
     for RString<C1, C, MIN, MAX>
 {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result { Display::fmt(&self.s, f) }
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { Display::fmt(&self.s, f) }
 }
 
 #[cfg(feature = "serde")]
 mod _serde {
+    use alloc::string::String;
+
     use serde::de::Error;
-    use serde::{Deserialize, Deserializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     use super::*;
+
+    impl<C1: RestrictedCharSet, C: RestrictedCharSet, const MIN: usize, const MAX: usize> Serialize
+        for RString<C1, C, MIN, MAX>
+    {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where S: Serializer {
+            serializer.serialize_str(self.as_str())
+        }
+    }
 
     impl<'de, C1: RestrictedCharSet, C: RestrictedCharSet, const MIN: usize, const MAX: usize>
         Deserialize<'de> for RString<C1, C, MIN, MAX>
     {
         fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
         where D: Deserializer<'de> {
-            let ascii = AsciiString::deserialize(deserializer)?;
-            Self::try_from(ascii).map_err(D::Error::custom)
+            let s = String::deserialize(deserializer)?;
+            Self::try_from(s).map_err(D::Error::custom)
         }
     }
 }
@@ -276,7 +289,7 @@ impl StrictType for bool {
     fn strict_name() -> Option<TypeName> { Some(tn!("Bool")) }
 }
 impl StrictEncode for bool {
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> io::Result<W> {
+    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, WriteError> {
         writer.write_enum::<Bool>(Bool::from(self))
     }
 }
@@ -303,7 +316,7 @@ macro_rules! impl_u {
             fn strict_name() -> Option<TypeName> { Some(tn!(stringify!($ty))) }
         }
         impl StrictEncode for $inner {
-            fn strict_encode<W: TypedWrite>(&self, writer: W) -> io::Result<W> {
+            fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, WriteError> {
                 writer.write_enum::<$ty>($ty::try_from(self.to_u8())
                     .expect(concat!("broken", stringify!($inner), "type guarantees")))
             }
@@ -509,7 +522,9 @@ impl StrictSum for AsciiSym {
 }
 impl StrictEnum for AsciiSym {}
 impl StrictEncode for AsciiSym {
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> io::Result<W> { writer.write_enum(*self) }
+    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, WriteError> {
+        writer.write_enum(*self)
+    }
 }
 impl StrictDecode for AsciiSym {
     fn strict_decode(reader: &mut impl TypedRead) -> Result<Self, DecodeError> {
@@ -650,7 +665,9 @@ impl StrictSum for AsciiPrintable {
 }
 impl StrictEnum for AsciiPrintable {}
 impl StrictEncode for AsciiPrintable {
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> io::Result<W> { writer.write_enum(*self) }
+    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, WriteError> {
+        writer.write_enum(*self)
+    }
 }
 impl StrictDecode for AsciiPrintable {
     fn strict_decode(reader: &mut impl TypedRead) -> Result<Self, DecodeError> {

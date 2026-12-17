@@ -23,6 +23,7 @@
 
 // Coding conventions
 #![recursion_limit = "256"]
+#![forbid(unsafe_code)]
 
 //! Derivation macros for strict encoding. To learn more about the strict
 //! encoding please check `strict_encoding` crate.
@@ -52,8 +53,6 @@ extern crate quote;
 extern crate proc_macro;
 #[macro_use]
 extern crate syn;
-#[macro_use]
-extern crate amplify_syn;
 
 pub(crate) mod params;
 mod derive_dumb;

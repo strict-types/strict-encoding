@@ -21,10 +21,9 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use std::cmp::Ordering;
-use std::fmt::{self, Display, Formatter};
-use std::hash::{Hash, Hasher};
-use std::io;
+use core::cmp::Ordering;
+use core::fmt::{self, Display, Formatter};
+use core::hash::{Hash, Hasher};
 
 use crate::{ReadStruct, VariantName, WriteStruct, STRICT_TYPES_LIB};
 
@@ -98,7 +97,9 @@ impl_strict_struct!(Variant, STRICT_TYPES_LIB; name, tag);
 // are not strings. This solves the issue, by putting string serialization of `Variant` for
 // human-readable serializers
 mod _serde {
-    use std::str::FromStr;
+    use alloc::format;
+    use alloc::string::String;
+    use core::str::FromStr;
 
     use serde::ser::SerializeStruct;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -212,7 +213,7 @@ impl Display for Variant {
 mod test {
     #![allow(unused)]
 
-    use std::io::Cursor;
+    use alloc::vec::Vec;
 
     use crate::*;
 
@@ -224,7 +225,7 @@ mod test {
         // CBOR
         let mut buf = Vec::new();
         ciborium::into_writer(&variant_orig, &mut buf).unwrap();
-        let variant_post: Variant = ciborium::from_reader(Cursor::new(&buf)).unwrap();
+        let variant_post: Variant = ciborium::from_reader(&buf[..]).unwrap();
         assert_eq!(variant_orig, variant_post);
 
         // JSON

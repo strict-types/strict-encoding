@@ -21,9 +21,8 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use std::str::FromStr;
-
-use amplify::Wrapper;
+use alloc::string::String;
+use core::str::FromStr;
 
 use crate::stl::{AlphaCapsLodash, AlphaLodash, AlphaNumLodash, AlphaSmallLodash};
 use crate::{RString, STRICT_TYPES_LIB};

@@ -21,8 +21,8 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-#[macro_use]
-extern crate amplify;
+#![allow(dead_code)]
+
 #[macro_use]
 extern crate strict_encoding_derive;
 
@@ -119,7 +119,7 @@ fn enum_ord() -> common::Result {
     assert_eq!(Variants::Three as u8, 7);
     assert_eq!(u8::from(Variants::Three), 7);
     assert_eq!(Variants::try_from(6), Ok(Variants::Two));
-    assert_eq!(Variants::try_from(3), Err(VariantError(Some(s!("Variants")), 3)));
+    assert_eq!(Variants::try_from(3), Err(VariantError(Some("Variants".to_owned()), 3)));
 
     Ok(())
 }
@@ -139,7 +139,7 @@ fn enum_repr() -> common::Result {
 
     assert_eq!(u8::from(Cls::Three), 3);
     assert_eq!(Cls::try_from(2), Ok(Cls::Two));
-    assert_eq!(Cls::try_from(4), Err(VariantError(Some(s!("Cls")), 4)));
+    assert_eq!(Cls::try_from(4), Err(VariantError(Some("Cls".to_owned()), 4)));
 
     Ok(())
 }

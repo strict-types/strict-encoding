@@ -21,30 +21,57 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::io;
-use std::io::Sink;
-use std::marker::PhantomData;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::marker::PhantomData;
 
-use amplify::confinement::U64 as U64MAX;
-use amplify::WriteCounter;
+use amplify::confined::U64MAX;
 
 use crate::{
     DefineEnum, DefineStruct, DefineTuple, DefineUnion, FieldName, LibName, StrictEncode,
     StrictEnum, StrictStruct, StrictSum, StrictTuple, StrictUnion, TypeName, TypedParent,
-    TypedWrite, Variant, VariantName, WriteEnum, WriteRaw, WriteStruct, WriteTuple, WriteUnion,
-    LIB_EMBEDDED,
+    TypedWrite, Variant, VariantName, WriteEnum, WriteError, WriteRaw, WriteStruct, WriteTuple,
+    WriteUnion, LIB_EMBEDDED,
 };
 
-// TODO: Move to amplify crate
+/// A simple way to count bytes written through a writer.
+#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Default, Debug)]
+pub struct WriteCounter {
+    /// Count of bytes which passed through this writer
+    pub count: usize,
+}
+
+#[cfg(feature = "std")]
+impl std::io::Write for WriteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let count = buf.len();
+        self.count += count;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+/// A no-op byte sink usable in `no_std` environments.
+#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Default, Debug)]
+pub struct Sink;
+
+#[cfg(feature = "std")]
+impl std::io::Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { Ok(buf.len()) }
+
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
 #[derive(Clone, Debug)]
-pub struct ConfinedWriter<W: io::Write> {
+pub struct ConfinedWriter<W> {
     count: usize,
     limit: usize,
     writer: W,
 }
 
-impl<W: io::Write> From<W> for ConfinedWriter<W> {
+impl<W> From<W> for ConfinedWriter<W> {
     fn from(writer: W) -> Self {
         Self {
             count: 0,
@@ -54,7 +81,7 @@ impl<W: io::Write> From<W> for ConfinedWriter<W> {
     }
 }
 
-impl<W: io::Write> ConfinedWriter<W> {
+impl<W> ConfinedWriter<W> {
     pub fn with(limit: usize, writer: W) -> Self {
         Self {
             count: 0,
@@ -63,34 +90,93 @@ impl<W: io::Write> ConfinedWriter<W> {
         }
     }
 
+    pub fn count(&self) -> usize { self.count }
+
     pub fn unconfine(self) -> W { self.writer }
 }
 
-impl<W: io::Write> io::Write for ConfinedWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.count + buf.len() > self.limit {
-            return Err(io::ErrorKind::InvalidInput.into());
+#[cfg(feature = "std")]
+impl<W: std::io::Write> std::io::Write for ConfinedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > self.limit - self.count {
+            return Err(std::io::ErrorKind::InvalidInput.into());
         }
         let count = self.writer.write(buf)?;
         self.count += count;
         Ok(count)
     }
 
-    fn flush(&mut self) -> io::Result<()> { self.writer.flush() }
+    fn flush(&mut self) -> std::io::Result<()> { self.writer.flush() }
 }
 
 #[derive(Clone, Debug)]
-pub struct StreamWriter<W: io::Write>(ConfinedWriter<W>);
+pub struct StreamWriter<W>(ConfinedWriter<W>);
 
-impl<W: io::Write> StreamWriter<W> {
+impl<W> StreamWriter<W> {
     pub fn new<const MAX: usize>(inner: W) -> Self { Self(ConfinedWriter::with(MAX, inner)) }
+    pub fn count(&self) -> usize { self.0.count() }
     pub fn unconfine(self) -> W { self.0.unconfine() }
 }
 
-impl<W: io::Write> WriteRaw for StreamWriter<W> {
-    fn write_raw<const MAX_LEN: usize>(&mut self, bytes: impl AsRef<[u8]>) -> io::Result<()> {
-        use io::Write;
-        self.0.write_all(bytes.as_ref())?;
+#[cfg(not(feature = "std"))]
+impl WriteRaw for StreamWriter<Vec<u8>> {
+    fn write_raw<const MAX_LEN: usize>(
+        &mut self,
+        bytes: impl AsRef<[u8]>,
+    ) -> Result<(), WriteError> {
+        let slice = bytes.as_ref();
+        if slice.len() > self.0.limit - self.0.count {
+            return Err(WriteError::MaxLengthExceeded(self.0.limit));
+        }
+        self.0.writer.extend_from_slice(slice);
+        self.0.count += slice.len();
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "std"))]
+impl WriteRaw for StreamWriter<WriteCounter> {
+    fn write_raw<const MAX_LEN: usize>(
+        &mut self,
+        bytes: impl AsRef<[u8]>,
+    ) -> Result<(), WriteError> {
+        let len = bytes.as_ref().len();
+        if len > self.0.limit - self.0.count {
+            return Err(WriteError::MaxLengthExceeded(self.0.limit));
+        }
+        self.0.writer.count += len;
+        self.0.count += len;
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "std"))]
+impl WriteRaw for StreamWriter<Sink> {
+    fn write_raw<const MAX_LEN: usize>(
+        &mut self,
+        bytes: impl AsRef<[u8]>,
+    ) -> Result<(), WriteError> {
+        let len = bytes.as_ref().len();
+        if len > self.0.limit - self.0.count {
+            return Err(WriteError::MaxLengthExceeded(self.0.limit));
+        }
+        self.0.count += len;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "std")]
+impl<W: std::io::Write> WriteRaw for StreamWriter<W> {
+    fn write_raw<const MAX_LEN: usize>(
+        &mut self,
+        bytes: impl AsRef<[u8]>,
+    ) -> Result<(), WriteError> {
+        use std::io::Write;
+        let slice = bytes.as_ref();
+        if slice.len() > self.0.limit - self.0.count {
+            return Err(WriteError::MaxLengthExceeded(self.0.limit));
+        }
+        self.0.write_all(slice)?;
         Ok(())
     }
 }
@@ -104,7 +190,7 @@ impl StreamWriter<WriteCounter> {
 }
 
 impl StreamWriter<Sink> {
-    pub fn sink<const MAX: usize>() -> Self { Self::new::<MAX>(Sink::default()) }
+    pub fn sink<const MAX: usize>() -> Self { Self::new::<MAX>(Sink) }
 }
 
 #[derive(Debug, From)]
@@ -137,13 +223,13 @@ impl<W: WriteRaw> TypedWrite for StrictWriter<W> {
 
     fn write_union<T: StrictUnion>(
         self,
-        inner: impl FnOnce(Self::UnionDefiner) -> io::Result<Self>,
-    ) -> io::Result<Self> {
+        inner: impl FnOnce(Self::UnionDefiner) -> Result<Self, WriteError>,
+    ) -> Result<Self, WriteError> {
         let writer = UnionWriter::with::<T>(self);
         inner(writer)
     }
 
-    fn write_enum<T: StrictEnum>(self, value: T) -> io::Result<Self>
+    fn write_enum<T: StrictEnum>(self, value: T) -> Result<Self, WriteError>
     where u8: From<T> {
         let mut writer = UnionWriter::with::<T>(self);
         for (_, name) in T::ALL_VARIANTS {
@@ -156,16 +242,16 @@ impl<W: WriteRaw> TypedWrite for StrictWriter<W> {
 
     fn write_tuple<T: StrictTuple>(
         self,
-        inner: impl FnOnce(Self::TupleWriter) -> io::Result<Self>,
-    ) -> io::Result<Self> {
+        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, WriteError>,
+    ) -> Result<Self, WriteError> {
         let writer = StructWriter::tuple::<T>(self);
         inner(writer)
     }
 
     fn write_struct<T: StrictStruct>(
         self,
-        inner: impl FnOnce(Self::StructWriter) -> io::Result<Self>,
-    ) -> io::Result<Self> {
+        inner: impl FnOnce(Self::StructWriter) -> Result<Self, WriteError>,
+    ) -> Result<Self, WriteError> {
         let writer = StructWriter::structure::<T>(self);
         inner(writer)
     }
@@ -234,7 +320,7 @@ impl<W: WriteRaw, P: StrictParent<W>> StructWriter<W, P> {
 
     pub fn into_parent(self) -> P { self.parent }
 
-    fn write_value(mut self, value: &impl StrictEncode) -> io::Result<Self> {
+    fn write_value(mut self, value: &impl StrictEncode) -> Result<Self, WriteError> {
         let (mut writer, remnant) = self.parent.into_write_split();
         writer = value.strict_encode(writer)?;
         self.parent = P::from_write_split(writer, remnant);
@@ -266,7 +352,11 @@ impl<W: WriteRaw, P: StrictParent<W>> DefineStruct for StructWriter<W, P> {
 
 impl<W: WriteRaw, P: StrictParent<W>> WriteStruct for StructWriter<W, P> {
     type Parent = P;
-    fn write_field(mut self, _field: FieldName, value: &impl StrictEncode) -> io::Result<Self> {
+    fn write_field(
+        mut self,
+        _field: FieldName,
+        value: &impl StrictEncode,
+    ) -> Result<Self, WriteError> {
         debug_assert!(self.tuple_fields.is_none(), "using struct method on tuple");
         /* TODO: Propagate information about the fields at the parent
         debug_assert!(
@@ -321,7 +411,7 @@ impl<W: WriteRaw, P: StrictParent<W>> DefineTuple for StructWriter<W, P> {
 
 impl<W: WriteRaw, P: StrictParent<W>> WriteTuple for StructWriter<W, P> {
     type Parent = P;
-    fn write_field(mut self, value: &impl StrictEncode) -> io::Result<Self> {
+    fn write_field(mut self, value: &impl StrictEncode) -> Result<Self, WriteError> {
         /* TODO: Propagate information about number of fields at the parent
         assert!(
             self.tuple_fields.expect("writing tuple field to structure") as usize > self.cursor,
@@ -421,22 +511,26 @@ impl<W: WriteRaw> UnionWriter<W> {
         assert!(
             self.defined_variant.insert(variant.clone(), variant_type).is_none(),
             "variant '{:#}' is already defined as a part of '{}'",
-            &variant,
+            variant,
             self.name()
         );
         self
     }
 
-    fn _write_variant(mut self, name: VariantName, variant_type: VariantType) -> io::Result<Self> {
+    fn _write_variant(
+        mut self,
+        name: VariantName,
+        variant_type: VariantType,
+    ) -> Result<Self, WriteError> {
         let (variant, t) =
             self.defined_variant.iter().find(|(f, _)| f.name == name).unwrap_or_else(|| {
-                panic!("variant '{:#}' was not defined in '{}'", &name, self.name())
+                panic!("variant '{:#}' was not defined in '{}'", name, self.name())
             });
         assert_eq!(
             *t,
             variant_type,
             "variant '{:#}' in '{}' must be a {:?} while it is written as {:?}",
-            &variant,
+            variant,
             self.name(),
             t,
             variant_type
@@ -506,14 +600,14 @@ impl<W: WriteRaw> WriteUnion for UnionWriter<W> {
     type TupleWriter = StructWriter<W, Self>;
     type StructWriter = StructWriter<W, Self>;
 
-    fn write_unit(self, name: VariantName) -> io::Result<Self> {
+    fn write_unit(self, name: VariantName) -> Result<Self, WriteError> {
         self._write_variant(name, VariantType::Unit)
     }
     fn write_tuple(
         mut self,
         name: VariantName,
-        inner: impl FnOnce(Self::TupleWriter) -> io::Result<Self>,
-    ) -> io::Result<Self> {
+        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, WriteError>,
+    ) -> Result<Self, WriteError> {
         self = self._write_variant(name, VariantType::Tuple)?;
         let writer = StructWriter::unnamed(self, true);
         inner(writer)
@@ -521,8 +615,8 @@ impl<W: WriteRaw> WriteUnion for UnionWriter<W> {
     fn write_struct(
         mut self,
         name: VariantName,
-        inner: impl FnOnce(Self::StructWriter) -> io::Result<Self>,
-    ) -> io::Result<Self> {
+        inner: impl FnOnce(Self::StructWriter) -> Result<Self, WriteError>,
+    ) -> Result<Self, WriteError> {
         self = self._write_variant(name, VariantType::Struct)?;
         let writer = StructWriter::unnamed(self, false);
         inner(writer)
@@ -541,7 +635,7 @@ impl<W: WriteRaw> DefineEnum for UnionWriter<W> {
 
 impl<W: WriteRaw> WriteEnum for UnionWriter<W> {
     type Parent = StrictWriter<W>;
-    fn write_variant(self, name: VariantName) -> io::Result<Self> {
+    fn write_variant(self, name: VariantName) -> Result<Self, WriteError> {
         self._write_variant(name, VariantType::Unit)
     }
     fn complete(self) -> Self::Parent { self._complete_write() }
@@ -605,7 +699,7 @@ impl<W: WriteRaw, P: StrictParent<W>> SplitParent for StructWriter<W, P> {
             tuple_fields: remnant.tuple_fields,
             parent,
             cursor: remnant.cursor,
-            _phantom: none!(),
+            _phantom: default!(),
         }
     }
     fn into_parent_split(self) -> (P, Self::Remnant) {
@@ -614,9 +708,9 @@ impl<W: WriteRaw, P: StrictParent<W>> SplitParent for StructWriter<W, P> {
             name: self.name,
             named_fields: self.named_fields,
             tuple_fields: self.tuple_fields,
-            parent: none!(),
+            parent: default!(),
             cursor: self.cursor,
-            _phantom: none!(),
+            _phantom: default!(),
         };
         (self.parent, remnant)
     }
