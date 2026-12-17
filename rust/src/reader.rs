@@ -22,220 +22,35 @@
 // the License.
 
 use alloc::string::ToString;
-use alloc::vec;
 use alloc::vec::Vec;
+
+use amplify::io::traits::Read;
+use amplify::io::{ConfinedReader, Cursor, ErrorKind, IoError, ReadCounter, Repeat};
 
 use crate::{
     DecodeError, FieldName, ReadError, ReadRaw, ReadStruct, ReadTuple, ReadUnion, StrictDecode,
     StrictEnum, StrictStruct, StrictSum, StrictTuple, StrictUnion, TypedRead, VariantName,
 };
 
-/// In-memory byte cursor usable in `no_std` environments.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Cursor<T> {
-    inner: T,
-    pos: usize,
-}
-
-impl<T> Cursor<T> {
-    pub const fn new(inner: T) -> Self { Self { inner, pos: 0 } }
-
-    pub fn into_inner(self) -> T { self.inner }
-
-    pub const fn get_ref(&self) -> &T { &self.inner }
-
-    pub fn get_mut(&mut self) -> &mut T { &mut self.inner }
-
-    pub const fn position(&self) -> u64 { self.pos as u64 }
-
-    pub fn set_position(&mut self, pos: u64) { self.pos = pos as usize; }
-}
-
-impl<T: AsRef<[u8]>> Cursor<T> {
-    pub fn is_eof(&self) -> bool { self.pos >= self.inner.as_ref().len() }
-
-    pub fn remaining_slice(&self) -> &[u8] {
-        let slice = self.inner.as_ref();
-        &slice[self.pos.min(slice.len())..]
-    }
-
-    #[cfg(not(feature = "std"))]
-    fn read_exact_slice(&mut self, buf: &mut [u8]) -> Result<(), ReadError> {
-        let rem = self.remaining_slice();
-        if rem.len() < buf.len() {
-            return Err(ReadError::UnexpectedEof);
-        }
-        buf.copy_from_slice(&rem[..buf.len()]);
-        self.pos += buf.len();
-        Ok(())
-    }
-}
-
-#[cfg(feature = "std")]
-impl<T: AsRef<[u8]>> std::io::Read for Cursor<T> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let rem = self.remaining_slice();
-        let n = buf.len().min(rem.len());
-        buf[..n].copy_from_slice(&rem[..n]);
-        self.pos += n;
-        Ok(n)
-    }
-}
-
-#[cfg(feature = "std")]
-impl<T: AsRef<[u8]>> std::io::BufRead for Cursor<T> {
-    fn fill_buf(&mut self) -> std::io::Result<&[u8]> { Ok(self.remaining_slice()) }
-
-    fn consume(&mut self, amt: usize) {
-        let len = self.inner.as_ref().len();
-        self.pos = self.pos.saturating_add(amt).min(len);
-    }
-}
-
-/// A simple way to count bytes read through a reader.
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Default, Debug)]
-pub struct ReadCounter {
-    /// Count of bytes which passed through this reader
-    pub count: usize,
-}
-
-#[cfg(feature = "std")]
-impl std::io::Read for ReadCounter {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let count = buf.len();
-        self.count += count;
-        Ok(count)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct ConfinedReader<R> {
-    count: usize,
-    limit: usize,
-    reader: R,
-}
-
-impl<R> From<R> for ConfinedReader<R> {
-    fn from(reader: R) -> Self {
-        Self {
-            count: 0,
-            limit: usize::MAX,
-            reader,
-        }
-    }
-}
-
-impl<R> ConfinedReader<R> {
-    pub fn with(limit: usize, reader: R) -> Self {
-        Self {
-            count: 0,
-            limit,
-            reader,
-        }
-    }
-
-    pub fn count(&self) -> usize { self.count }
-
-    pub fn unconfine(self) -> R { self.reader }
-}
-
-#[cfg(feature = "std")]
-impl<R: std::io::Read> std::io::Read for ConfinedReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let len = self.reader.read(buf)?;
-        match self.count.checked_add(len) {
-            None => return Err(std::io::ErrorKind::OutOfMemory.into()),
-            Some(len) if len > self.limit => return Err(std::io::ErrorKind::InvalidInput.into()),
-            Some(len) => self.count = len,
-        };
-        Ok(len)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct StreamReader<R>(ConfinedReader<R>);
-
-impl<R> StreamReader<R> {
-    pub fn new<const MAX: usize>(inner: R) -> Self { Self(ConfinedReader::with(MAX, inner)) }
-    pub fn count(&self) -> usize { self.0.count() }
-    pub fn unconfine(self) -> R { self.0.unconfine() }
-}
-
-impl<T: AsRef<[u8]>> StreamReader<Cursor<T>> {
-    pub fn cursor<const MAX: usize>(inner: T) -> Self {
-        Self(ConfinedReader::with(MAX, Cursor::new(inner)))
-    }
-    pub fn in_memory<const MAX: usize>(data: T) -> Self { Self::new::<MAX>(Cursor::new(data)) }
-    pub fn into_cursor(self) -> Cursor<T> { self.0.unconfine() }
-}
-
-impl StreamReader<ReadCounter> {
-    pub fn counter<const MAX: usize>() -> Self { Self::new::<MAX>(ReadCounter::default()) }
-}
-
-#[cfg(not(feature = "std"))]
-impl<T: AsRef<[u8]>> ReadRaw for StreamReader<Cursor<T>> {
+impl<R: Read, const MIN: usize, const MAX: usize> ReadRaw for ConfinedReader<R, MIN, MAX> {
     fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, ReadError> {
-        if len > self.0.limit - self.0.count {
-            return Err(ReadError::MaxLengthExceeded(self.0.limit));
+        if len > self.remaining() {
+            return Err(ReadError::MaxLengthExceeded(MAX));
         }
-        let mut buf = vec![0u8; len];
-        self.0.reader.read_exact_slice(&mut buf)?;
-        self.0.count += len;
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(len)
+            .map_err(|_| ReadError::Io(IoError::from_kind(ErrorKind::OutOfMemory)))?;
+        buf.resize(len, 0);
+        self.read_exact(&mut buf)?;
         Ok(buf)
     }
 
     fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], ReadError> {
-        if LEN > self.0.limit - self.0.count {
-            return Err(ReadError::MaxLengthExceeded(self.0.limit));
+        if LEN > self.remaining() {
+            return Err(ReadError::MaxLengthExceeded(MAX));
         }
         let mut buf = [0u8; LEN];
-        self.0.reader.read_exact_slice(&mut buf)?;
-        self.0.count += LEN;
-        Ok(buf)
-    }
-}
-
-#[cfg(not(feature = "std"))]
-impl ReadRaw for StreamReader<ReadCounter> {
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, ReadError> {
-        if len > self.0.limit - self.0.count {
-            return Err(ReadError::MaxLengthExceeded(self.0.limit));
-        }
-        self.0.reader.count += len;
-        self.0.count += len;
-        Ok(vec![0u8; len])
-    }
-
-    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], ReadError> {
-        if LEN > self.0.limit - self.0.count {
-            return Err(ReadError::MaxLengthExceeded(self.0.limit));
-        }
-        self.0.reader.count += LEN;
-        self.0.count += LEN;
-        Ok([0u8; LEN])
-    }
-}
-
-#[cfg(feature = "std")]
-impl<R: std::io::Read> ReadRaw for StreamReader<R> {
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, ReadError> {
-        use std::io::Read;
-        if len > self.0.limit - self.0.count {
-            return Err(ReadError::MaxLengthExceeded(self.0.limit));
-        }
-        let mut buf = vec![0u8; len];
-        self.0.read_exact(&mut buf)?;
-        Ok(buf)
-    }
-
-    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], ReadError> {
-        use std::io::Read;
-        if LEN > self.0.limit - self.0.count {
-            return Err(ReadError::MaxLengthExceeded(self.0.limit));
-        }
-        let mut buf = [0u8; LEN];
-        self.0.read_exact(&mut buf)?;
+        self.read_exact(&mut buf)?;
         Ok(buf)
     }
 }
@@ -243,15 +58,27 @@ impl<R: std::io::Read> ReadRaw for StreamReader<R> {
 #[derive(Clone, Debug, From)]
 pub struct StrictReader<R: ReadRaw>(R);
 
-impl<T: AsRef<[u8]>> StrictReader<StreamReader<Cursor<T>>> {
-    pub fn in_memory<const MAX: usize>(data: T) -> Self {
-        Self(StreamReader::in_memory::<MAX>(data))
+impl<T: AsRef<[u8]>> StrictReader<ConfinedReader<Cursor<T>, 0, 0>> {
+    pub fn in_memory<const MAX: usize>(data: T) -> StrictReader<ConfinedReader<Cursor<T>, 0, MAX>> {
+        StrictReader(ConfinedReader::cursor(data))
     }
-    pub fn into_cursor(self) -> Cursor<T> { self.0.into_cursor() }
 }
 
-impl StrictReader<StreamReader<ReadCounter>> {
-    pub fn counter<const MAX: usize>() -> Self { Self(StreamReader::counter::<MAX>()) }
+impl<T: AsRef<[u8]>, const MAX: usize> StrictReader<ConfinedReader<Cursor<T>, 0, MAX>> {
+    pub fn into_cursor(self) -> Cursor<T> { self.0.release() }
+}
+
+impl StrictReader<ConfinedReader<ReadCounter<Repeat>, 0, 0>> {
+    pub fn counter<const MAX: usize>() -> StrictReader<ConfinedReader<ReadCounter<Repeat>, 0, MAX>>
+    {
+        StrictReader(ConfinedReader::zeros())
+    }
+}
+
+impl<R: Read> StrictReader<ConfinedReader<R, 0, 0>> {
+    pub fn stream<const MAX: usize>(reader: R) -> StrictReader<ConfinedReader<R, 0, MAX>> {
+        StrictReader(ConfinedReader::new(reader))
+    }
 }
 
 impl<R: ReadRaw> StrictReader<R> {

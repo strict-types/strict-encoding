@@ -22,11 +22,12 @@
 // the License.
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::vec;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use amplify::confined::U64MAX;
+use amplify::io::traits::Write;
+use amplify::io::{ConfinedWriter, NullIo, WriteCounter};
 
 use crate::{
     DefineEnum, DefineStruct, DefineTuple, DefineUnion, FieldName, LibName, StrictEncode,
@@ -35,177 +36,60 @@ use crate::{
     WriteUnion, LIB_EMBEDDED,
 };
 
-/// A simple way to count bytes written through a writer.
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Default, Debug)]
-pub struct WriteCounter {
-    /// Count of bytes which passed through this writer
-    pub count: usize,
-}
-
-#[cfg(feature = "std")]
-impl std::io::Write for WriteCounter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let count = buf.len();
-        self.count += count;
-        Ok(count)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-}
-
-/// A no-op byte sink usable in `no_std` environments.
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Default, Debug)]
-pub struct Sink;
-
-#[cfg(feature = "std")]
-impl std::io::Write for Sink {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { Ok(buf.len()) }
-
-    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-}
-
-#[derive(Clone, Debug)]
-pub struct ConfinedWriter<W> {
-    count: usize,
-    limit: usize,
-    writer: W,
-}
-
-impl<W> From<W> for ConfinedWriter<W> {
-    fn from(writer: W) -> Self {
-        Self {
-            count: 0,
-            limit: usize::MAX,
-            writer,
-        }
-    }
-}
-
-impl<W> ConfinedWriter<W> {
-    pub fn with(limit: usize, writer: W) -> Self {
-        Self {
-            count: 0,
-            limit,
-            writer,
-        }
-    }
-
-    pub fn count(&self) -> usize { self.count }
-
-    pub fn unconfine(self) -> W { self.writer }
-}
-
-#[cfg(feature = "std")]
-impl<W: std::io::Write> std::io::Write for ConfinedWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if buf.len() > self.limit - self.count {
-            return Err(std::io::ErrorKind::InvalidInput.into());
-        }
-        let count = self.writer.write(buf)?;
-        self.count += count;
-        Ok(count)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> { self.writer.flush() }
-}
-
-#[derive(Clone, Debug)]
-pub struct StreamWriter<W>(ConfinedWriter<W>);
-
-impl<W> StreamWriter<W> {
-    pub fn new<const MAX: usize>(inner: W) -> Self { Self(ConfinedWriter::with(MAX, inner)) }
-    pub fn count(&self) -> usize { self.0.count() }
-    pub fn unconfine(self) -> W { self.0.unconfine() }
-}
-
-#[cfg(not(feature = "std"))]
-impl WriteRaw for StreamWriter<Vec<u8>> {
+impl<W: Write, const MIN: usize, const MAX: usize> WriteRaw for ConfinedWriter<W, MIN, MAX> {
     fn write_raw<const MAX_LEN: usize>(
         &mut self,
         bytes: impl AsRef<[u8]>,
     ) -> Result<(), WriteError> {
         let slice = bytes.as_ref();
-        if slice.len() > self.0.limit - self.0.count {
-            return Err(WriteError::MaxLengthExceeded(self.0.limit));
+        if slice.len() > self.remaining() {
+            return Err(WriteError::MaxLengthExceeded(MAX));
         }
-        self.0.writer.extend_from_slice(slice);
-        self.0.count += slice.len();
+        self.write_all(slice)?;
         Ok(())
     }
-}
-
-#[cfg(not(feature = "std"))]
-impl WriteRaw for StreamWriter<WriteCounter> {
-    fn write_raw<const MAX_LEN: usize>(
-        &mut self,
-        bytes: impl AsRef<[u8]>,
-    ) -> Result<(), WriteError> {
-        let len = bytes.as_ref().len();
-        if len > self.0.limit - self.0.count {
-            return Err(WriteError::MaxLengthExceeded(self.0.limit));
-        }
-        self.0.writer.count += len;
-        self.0.count += len;
-        Ok(())
-    }
-}
-
-#[cfg(not(feature = "std"))]
-impl WriteRaw for StreamWriter<Sink> {
-    fn write_raw<const MAX_LEN: usize>(
-        &mut self,
-        bytes: impl AsRef<[u8]>,
-    ) -> Result<(), WriteError> {
-        let len = bytes.as_ref().len();
-        if len > self.0.limit - self.0.count {
-            return Err(WriteError::MaxLengthExceeded(self.0.limit));
-        }
-        self.0.count += len;
-        Ok(())
-    }
-}
-
-#[cfg(feature = "std")]
-impl<W: std::io::Write> WriteRaw for StreamWriter<W> {
-    fn write_raw<const MAX_LEN: usize>(
-        &mut self,
-        bytes: impl AsRef<[u8]>,
-    ) -> Result<(), WriteError> {
-        use std::io::Write;
-        let slice = bytes.as_ref();
-        if slice.len() > self.0.limit - self.0.count {
-            return Err(WriteError::MaxLengthExceeded(self.0.limit));
-        }
-        self.0.write_all(slice)?;
-        Ok(())
-    }
-}
-
-impl StreamWriter<Vec<u8>> {
-    pub fn in_memory<const MAX: usize>() -> Self { Self::new::<MAX>(vec![]) }
-}
-
-impl StreamWriter<WriteCounter> {
-    pub fn counter<const MAX: usize>() -> Self { Self::new::<MAX>(WriteCounter::default()) }
-}
-
-impl StreamWriter<Sink> {
-    pub fn sink<const MAX: usize>() -> Self { Self::new::<MAX>(Sink) }
 }
 
 #[derive(Debug, From)]
 pub struct StrictWriter<W: WriteRaw>(W);
 
-impl StrictWriter<StreamWriter<Vec<u8>>> {
-    pub fn in_memory<const MAX: usize>() -> Self { Self(StreamWriter::in_memory::<MAX>()) }
+impl StrictWriter<ConfinedWriter<Vec<u8>, 0, 0>> {
+    pub fn in_memory<const MAX: usize>() -> StrictWriter<ConfinedWriter<Vec<u8>, 0, MAX>> {
+        StrictWriter(ConfinedWriter::vec())
+    }
 }
 
-impl StrictWriter<StreamWriter<WriteCounter>> {
-    pub fn counter<const MAX: usize>() -> Self { Self(StreamWriter::counter::<MAX>()) }
+impl StrictWriter<ConfinedWriter<WriteCounter<NullIo>, 0, 0>> {
+    pub fn counter<const MAX: usize>() -> StrictWriter<ConfinedWriter<WriteCounter<NullIo>, 0, MAX>>
+    {
+        StrictWriter(ConfinedWriter::default())
+    }
 }
 
-impl StrictWriter<StreamWriter<Sink>> {
-    pub fn sink<const MAX: usize>() -> Self { Self(StreamWriter::sink::<MAX>()) }
+impl StrictWriter<ConfinedWriter<NullIo, 0, 0>> {
+    pub fn sink<const MAX: usize>() -> StrictWriter<ConfinedWriter<NullIo, 0, MAX>> {
+        StrictWriter(ConfinedWriter::sink())
+    }
+}
+
+impl<W: Write> StrictWriter<ConfinedWriter<W, 0, 0>> {
+    pub fn stream<const MAX: usize>(writer: W) -> StrictWriter<ConfinedWriter<W, 0, MAX>> {
+        StrictWriter(ConfinedWriter::new(writer))
+    }
+}
+
+#[cfg(feature = "std")]
+impl StrictWriter<ConfinedWriter<std::io::Stdout, 0, 0>> {
+    pub fn stdout<const MAX: usize>() -> StrictWriter<ConfinedWriter<std::io::Stdout, 0, MAX>> {
+        StrictWriter(ConfinedWriter::new(std::io::stdout()))
+    }
+}
+
+#[cfg(feature = "std")]
+impl StrictWriter<ConfinedWriter<std::io::Stderr, 0, 0>> {
+    pub fn stderr<const MAX: usize>() -> StrictWriter<ConfinedWriter<std::io::Stderr, 0, MAX>> {
+        StrictWriter(ConfinedWriter::new(std::io::stderr()))
+    }
 }
 
 impl<W: WriteRaw> StrictWriter<W> {
@@ -457,7 +341,7 @@ pub struct UnionWriter<W: WriteRaw> {
     parent_ident: Option<TypeName>,
 }
 
-impl UnionWriter<StreamWriter<Sink>> {
+impl UnionWriter<ConfinedWriter<NullIo, 0, U64MAX>> {
     pub fn sink() -> Self {
         UnionWriter {
             lib: libname!(LIB_EMBEDDED),
@@ -654,7 +538,7 @@ impl<W: WriteRaw> StrictParent<W> for StrictWriter<W> {
     fn into_write_split(self) -> (StrictWriter<W>, Self::Remnant) { (self, ()) }
 }
 impl<W: WriteRaw> StrictParent<W> for UnionWriter<W> {
-    type Remnant = UnionWriter<StreamWriter<Sink>>;
+    type Remnant = UnionWriter<ConfinedWriter<NullIo, 0, U64MAX>>;
     fn from_write_split(writer: StrictWriter<W>, remnant: Self::Remnant) -> Self {
         Self {
             lib: remnant.lib,
@@ -690,7 +574,7 @@ pub trait SplitParent {
 }
 impl<W: WriteRaw, P: StrictParent<W>> SplitParent for StructWriter<W, P> {
     type Parent = P;
-    type Remnant = StructWriter<StreamWriter<Sink>, ParentDumb>;
+    type Remnant = StructWriter<ConfinedWriter<NullIo, 0, U64MAX>, ParentDumb>;
     fn from_parent_split(parent: P, remnant: Self::Remnant) -> Self {
         Self {
             lib: remnant.lib,
@@ -703,7 +587,7 @@ impl<W: WriteRaw, P: StrictParent<W>> SplitParent for StructWriter<W, P> {
         }
     }
     fn into_parent_split(self) -> (P, Self::Remnant) {
-        let remnant = StructWriter::<StreamWriter<Sink>, ParentDumb> {
+        let remnant = StructWriter::<ConfinedWriter<NullIo, 0, U64MAX>, ParentDumb> {
             lib: self.lib,
             name: self.name,
             named_fields: self.named_fields,

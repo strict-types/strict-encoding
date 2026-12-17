@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "amplify"
-version = "5.0.0-beta.3"
+version = "5.0.0-beta.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "202823b99e1dd31e5601a9650b74110609ddc197713d4c72869334d5d34c38c1"
+checksum = "a97cf7d6c880d0e2d6c44342b56554764b78b16468e49c52a9285bad6eb12a54"
 dependencies = [
  "amplify_derive",
  "amplify_io",
@@ -31,9 +31,9 @@ dependencies = [
 
 [[package]]
 name = "amplify_io"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "688555d290a50c4b756a046bca45e57268c1e4e2a1dd6148cd34f267c2d9b6a0"
+checksum = "92773b93ee0209dd7352cceb5bedeeb7d9915be76138a04f8a69b23ba8fae6d6"
 
 [[package]]
 name = "amplify_num"
@@ -134,9 +134,9 @@ dependencies = [
 
 [[package]]
 name = "confined_io"
-version = "0.5.0-beta.2"
+version = "0.5.0-beta.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11662f300a6263e4b6c36277086a8c9b5871dd8494d0ee29515093418b6eb849"
+checksum = "97fa5230a9fa2f0d5276297a4944b2b6490a5fd9b1b86e63f03cdc6bf63d9c9b"
 dependencies = [
  "amplify_io",
  "amplify_num",

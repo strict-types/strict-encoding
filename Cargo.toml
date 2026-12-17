@@ -13,5 +13,5 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-amplify = { version = "5.0.0-beta.3", default-features = false }
+amplify = { version = "5.0.0-beta.4", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }

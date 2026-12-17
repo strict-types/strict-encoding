@@ -71,15 +71,12 @@ pub use embedded::{Byte, DecodeRawLe};
 pub use error::{DecodeError, DeserializeError, ReadError, SerializeError, WriteError};
 pub use ident::{FieldName, Ident, LibName, TypeName, VariantName, IDENT_MAX_LEN};
 pub use primitives::{NumCls, NumInfo, NumSize, Primitive};
-pub use reader::{ConfinedReader, Cursor, ReadCounter, StreamReader, StrictReader};
+pub use reader::{StrictReader, StructReader, TupleReader};
 pub use stl::{Bool, InvalidRString, RString, RestrictedCharSet, U1, U2, U3, U4, U5, U6, U7};
 pub use traits::*;
 pub use types::*;
 pub use util::{Sizing, Variant};
-pub use writer::{
-    ConfinedWriter, Sink, SplitParent, StreamWriter, StrictParent, StrictWriter, StructWriter,
-    UnionWriter, WriteCounter,
-};
+pub use writer::{SplitParent, StrictParent, StrictWriter, StructWriter, UnionWriter};
 
 #[deprecated(since = "2.2.0", note = "use LIB_EMBEDDED")]
 pub const NO_LIB: &str = LIB_EMBEDDED;

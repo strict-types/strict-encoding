@@ -25,14 +25,12 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use amplify::confined::{Confined, ItemLen, U24MAX};
+#[cfg(feature = "std")]
+use amplify::io::{ConfinedReader, ConfinedWriter, StdIo};
 use amplify::num::u24;
 use amplify::Wrapper;
 
 use super::{DecodeError, DecodeRawLe, ReadError, VariantName, WriteError};
-#[cfg(feature = "std")]
-use crate::reader::StreamReader;
-#[cfg(feature = "std")]
-use crate::writer::StreamWriter;
 use crate::{
     DeserializeError, FieldName, Primitive, SerializeError, Sizing, StrictDumb, StrictEnum,
     StrictReader, StrictStruct, StrictSum, StrictTuple, StrictType, StrictUnion, StrictWriter,
@@ -396,15 +394,14 @@ impl<T> StrictDecode for PhantomData<T> {
 pub trait StrictSerialize: StrictEncode {
     fn strict_serialized_len<const MAX: usize>(&self) -> Result<usize, WriteError> {
         let counter = StrictWriter::counter::<MAX>();
-        Ok(self.strict_encode(counter)?.unbox().unconfine().count)
+        Ok(self.strict_encode(counter)?.unbox().count())
     }
 
     fn to_strict_serialized<const MAX: usize>(
         &self,
     ) -> Result<Confined<Vec<u8>, 0, MAX>, SerializeError> {
         let ast_data = StrictWriter::in_memory::<MAX>();
-        let data = self.strict_encode(ast_data)?.unbox().unconfine();
-        Confined::<Vec<u8>, 0, MAX>::try_from(data).map_err(SerializeError::from)
+        Ok(self.strict_encode(ast_data)?.unbox().into_confined()?)
     }
 
     #[cfg(feature = "std")]
@@ -412,7 +409,7 @@ pub trait StrictSerialize: StrictEncode {
         &self,
         write: impl std::io::Write,
     ) -> Result<(), WriteError> {
-        let writer = StreamWriter::new::<MAX>(write);
+        let writer = ConfinedWriter::<_, 0, MAX>::new(StdIo::new(write));
         self.strict_write(writer)
     }
 
@@ -422,8 +419,7 @@ pub trait StrictSerialize: StrictEncode {
         path: impl AsRef<std::path::Path>,
     ) -> Result<(), SerializeError> {
         let file = std::fs::File::create(path)?;
-        // TODO: Do FileWriter
-        let file = StrictWriter::with(StreamWriter::new::<MAX>(file));
+        let file = StrictWriter::stream::<MAX>(file);
         self.strict_encode(file)?;
         Ok(())
     }
@@ -446,7 +442,7 @@ pub trait StrictDeserialize: StrictDecode {
     fn strict_deserialize<const MAX: usize>(
         mut read: impl std::io::Read,
     ) -> Result<Self, DeserializeError> {
-        let reader = StreamReader::new::<MAX>(&mut read);
+        let reader = ConfinedReader::<_, 0, MAX>::new(StdIo::new(&mut read));
         let me = Self::strict_read(reader)?;
         match read.read_exact(&mut [0u8; 1]) {
             Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => Ok(me),
@@ -462,10 +458,9 @@ pub trait StrictDeserialize: StrictDecode {
         use std::io::Seek;
 
         let file = std::fs::File::open(path)?;
-        // TODO: Do FileReader
-        let mut reader = StrictReader::with(StreamReader::new::<MAX>(file));
+        let mut reader = StrictReader::stream::<MAX>(file);
         let me = Self::strict_decode(&mut reader)?;
-        let mut file = reader.unbox().unconfine();
+        let mut file = reader.unbox().release();
         if file.stream_position()? != file.seek(std::io::SeekFrom::End(0))? {
             return Err(DeserializeError::DataNotEntirelyConsumed);
         }

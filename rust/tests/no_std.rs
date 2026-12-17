@@ -135,15 +135,75 @@ fn no_std_roundtrip_and_limits() {
     // ReadCounter reader counts decoded structure size
     let mut counter_reader = StrictReader::counter::<256>();
     let _ = u256::strict_decode(&mut counter_reader).unwrap();
-    assert_eq!(counter_reader.unbox().unconfine().count, 32);
+    let confined_counter = counter_reader.unbox();
+    assert_eq!(confined_counter.count(), 32);
+    assert_eq!(confined_counter.release().count(), 32);
 
     // Confined<String> roundtrip in no_std
     let s = Confined::<String, 0, 16>::try_from(String::from("hello")).unwrap();
     let mut w = StrictWriter::in_memory::<32>();
     w = s.strict_encode(w).unwrap();
-    let raw = w.unbox().unconfine();
+    let raw = w.unbox().release();
     let mut r = StrictReader::in_memory::<32>(&raw);
     let s2 = Confined::<String, 0, 16>::strict_decode(&mut r).unwrap();
     assert_eq!(s, s2);
     assert!(r.into_cursor().is_eof());
+
+    // Stream adapters over amplify::io::CursorDeque and fixed slices in no_std
+    let mut dq_writer = StrictWriter::stream::<256>(amplify::io::CursorDeque::new(
+        alloc::collections::VecDeque::new(),
+    ));
+    dq_writer = packet.strict_encode(dq_writer).unwrap();
+    let mut dq_cursor = dq_writer.unbox().release();
+    dq_cursor.set_position(0);
+    let mut dq_reader = StrictReader::stream::<256>(dq_cursor);
+    let from_dq = NoStdPacket::strict_decode(&mut dq_reader).unwrap();
+    assert_eq!(from_dq.payload, Payload::Tuple(u24::with(0x123456), 0, u256::from(0xdeadbeef_u64)));
+
+    // Underlying no_std stream I/O error surfaces as WriteError::Io
+    let mut tiny_slice = [0u8; 2];
+    let slice_writer = StrictWriter::stream::<64>(&mut tiny_slice[..]);
+    let write_err = packet.strict_encode(slice_writer).unwrap_err();
+    match write_err {
+        WriteError::Io(io_err) => assert_eq!(io_err.kind(), amplify::io::ErrorKind::WriteZero),
+        other => panic!("expected WriteError::Io(WriteZero), got {other:?}"),
+    }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn std_stream_serialize_and_deserialize_preserve_stream_bounds() {
+    extern crate std;
+    use std::io::Read as _;
+
+    let packet = NoStdPacket {
+        mode: Mode::Alpha,
+        signed_big: i256::from(7i64),
+        label: RString::from("std_check"),
+        items: Confined::try_from(vec![1u16, 2]).unwrap(),
+        payload: Payload::Empty,
+    };
+
+    let mut raw = Vec::new();
+    packet.strict_serialize::<256>(&mut raw).unwrap();
+    let decoded = NoStdPacket::strict_deserialize::<256>(std::io::Cursor::new(&raw)).unwrap();
+    assert_eq!(decoded, packet);
+
+    // Oversize limit rejects without over-reading past MAX from the inner reader
+    let mut cursor = std::io::Cursor::new(&raw);
+    let err = NoStdPacket::strict_deserialize::<4>(&mut cursor).unwrap_err();
+    assert_eq!(err, DeserializeError::Decode(DecodeError::Read(ReadError::MaxLengthExceeded(4))));
+    assert!(cursor.position() <= 4);
+
+    // Trailing bytes rejected with DataNotEntirelyConsumed
+    let mut with_trailing = raw;
+    with_trailing.push(0xAA);
+    let mut trailing_cursor = std::io::Cursor::new(&with_trailing);
+    assert_eq!(
+        NoStdPacket::strict_deserialize::<256>(&mut trailing_cursor),
+        Err(DeserializeError::DataNotEntirelyConsumed)
+    );
+    let mut rest = Vec::new();
+    trailing_cursor.read_to_end(&mut rest).unwrap();
+    assert!(rest.is_empty());
 }

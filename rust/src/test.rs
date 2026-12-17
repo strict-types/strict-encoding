@@ -24,16 +24,13 @@
 use alloc::vec::Vec;
 use core::fmt::Debug;
 
-use amplify::confined::Confined;
-
 use crate::{StrictDecode, StrictEncode, StrictReader, StrictWriter};
 
 pub fn encode<T: StrictEncode + Debug + Eq>(val: &T) -> Vec<u8> {
     const MAX: usize = u16::MAX as usize;
 
     let ast_data = StrictWriter::in_memory::<MAX>();
-    let data = val.strict_encode(ast_data).unwrap().unbox().unconfine();
-    Confined::<Vec<u8>, 0, MAX>::try_from(data).unwrap().release()
+    val.strict_encode(ast_data).unwrap().unbox().into_confined().unwrap().release()
 }
 
 pub fn decode<T: StrictDecode + Debug + Eq>(data: impl AsRef<[u8]>) -> T {
