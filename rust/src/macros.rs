@@ -88,9 +88,10 @@ macro_rules! impl_strict_struct {
                 &self,
                 writer: W,
             ) -> ::core::result::Result<W, $crate::IoError> {
+                use $crate::WriteStruct;
                 writer.write_struct::<Self>(|w| {
                     ::core::result::Result::Ok(w
-                        $(.write_field(fname!(stringify!($field)), &self.$field)?)+
+                        $(.write_field(const { $crate::FieldName::from_static(stringify!($field)) }, &self.$field)?)+
                         .complete())
                 })
             }
@@ -99,8 +100,9 @@ macro_rules! impl_strict_struct {
             fn strict_decode(
                 reader: &mut impl $crate::TypedRead,
             ) -> ::core::result::Result<Self, $crate::DecodeError> {
+                use $crate::ReadStruct;
                 reader.read_struct(|r| {
-                    $(let $field = r.read_field(fname!(stringify!($field)))?;)+
+                    $(let $field = r.read_field(const { $crate::FieldName::from_static(stringify!($field)) })?;)+
                     ::core::result::Result::Ok(Self { $($field),+ })
                 })
             }
@@ -108,61 +110,27 @@ macro_rules! impl_strict_struct {
     };
 }
 
-#[macro_export]
-macro_rules! ident {
-    ($name:literal) => {
-        $crate::Ident::from($name)
-    };
-    ($name:expr) => {
-        $crate::Ident::try_from($name).expect("hardcoded parameter is not a valid identifier name")
-    };
-    ($fmt:literal, $($arg:expr),+) => {{
-        $crate::Ident::try_from(::alloc::format!($fmt, $($arg),+))
-            .unwrap_or_else(|_| panic!("invalid identifier from formatter"))
-    }};
-}
-
-#[macro_export]
-macro_rules! tn {
-    ($name:literal) => {
-        $crate::TypeName::from($name)
-    };
-    ($name:expr) => {
-        $crate::TypeName::try_from($name).expect("hardcoded parameter is not a valid type name")
-    };
-    ($fmt:literal, $($arg:expr),+) => {{
-        $crate::TypeName::try_from(::alloc::format!($fmt, $($arg),+))
-            .unwrap_or_else(|_| panic!("invalid type name from formatter"))
-    }};
-}
-
-#[macro_export]
-macro_rules! vname {
-    ($name:literal) => {
-        $crate::VariantName::from($name)
-    };
-    ($name:expr) => {
-        $crate::VariantName::try_from($name)
-            .expect("hardcoded parameter is not a valid variant name")
+macro_rules! define_ident_macro {
+    ($d:tt $macro_name:ident, $ty:ident, $label:literal) => {
+        #[macro_export]
+        macro_rules! $macro_name {
+            ($d name:literal) => {
+                const { $crate::$ty::from_static($d name) }
+            };
+            ($d name:expr) => {
+                $crate::$ty::try_from($d name)
+                    .expect(concat!("hardcoded parameter is not a valid ", $label))
+            };
+            ($d fmt:literal, $d ($d arg:expr),+) => {{
+                $crate::$ty::try_from(::alloc::format!($d fmt, $d ($d arg),+))
+                    .unwrap_or_else(|_| panic!(concat!("invalid ", $label, " from formatter")))
+            }};
+        }
     };
 }
 
-#[macro_export]
-macro_rules! fname {
-    ($name:literal) => {
-        $crate::FieldName::from($name)
-    };
-    ($name:expr) => {
-        $crate::FieldName::try_from($name).expect("hardcoded parameter is not a valid field name")
-    };
-}
-
-#[macro_export]
-macro_rules! libname {
-    ($name:literal) => {
-        $crate::LibName::from($name)
-    };
-    ($name:expr) => {
-        $crate::LibName::try_from($name).expect("hardcoded parameter is not a valid library name")
-    };
-}
+define_ident_macro!($ ident, Ident, "identifier name");
+define_ident_macro!($ tn, TypeName, "type name");
+define_ident_macro!($ vname, VariantName, "variant name");
+define_ident_macro!($ fname, FieldName, "field name");
+define_ident_macro!($ libname, LibName, "library name");

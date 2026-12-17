@@ -21,10 +21,10 @@ and confined way. It is developed with [type theory] in mind.
 Strict Types are:
 
 * __schema-based__ (with the schema being strict encoding notation),
-* __semantic__, i.e. defines types not just as they are layed out in memory,
+* __semantic__, i.e. defines types not just as they are laid out in memory,
   but also depending on their meaning,
 * __deterministic__, i.e. produces the same result for a given type,
-* __portabile__, i.e. can run on ahy hardware architecture and OS, including
+* __portable__, i.e. can run on any hardware architecture and OS, including
   low-performant embedded systems,
 * __confined__, i.e. provides guarantees and static analysis on a maximum size
   of the typed data,
@@ -47,7 +47,7 @@ types in binary formats.
 
 ## Contributing
 
-[CONTRIBUTING.md](../CONTRIBUTING.md)
+[CONTRIBUTING.md](./CONTRIBUTING.md)
 
 ## License
 

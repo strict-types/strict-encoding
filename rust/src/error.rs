@@ -46,7 +46,7 @@ pub enum DecodeError {
     #[from]
     Utf8(FromUtf8Error),
 
-    /// string data are not in valid UTF-8 encoding.\nDetails: {0}
+    /// string data are not in valid ASCII encoding.\nDetails: {0}
     #[from]
     Ascii(amplify::ascii::AsAsciiStrError),
 

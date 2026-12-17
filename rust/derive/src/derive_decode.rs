@@ -82,7 +82,8 @@ impl StrictDerive {
                      instead when encoding parent structure.",
                 ));
             }
-            DataInner::Struct(ParsedFields::Named(fields)) => {
+            DataInner::Struct(ref parsed @ ParsedFields::Named(ref fields)) => {
+                parsed.validate_field_count(self.conf.span, "struct")?;
                 let inner = derive_struct_fields(fields, quote! { Self });
                 quote! {
                     fn strict_decode(
@@ -95,7 +96,8 @@ impl StrictDerive {
                     }
                 }
             }
-            DataInner::Struct(ParsedFields::Unnamed(fields)) => {
+            DataInner::Struct(ref parsed @ ParsedFields::Unnamed(ref fields)) => {
+                parsed.validate_field_count(self.conf.span, "tuple struct")?;
                 let inner = derive_tuple_fields(fields, quote! { Self });
                 quote! {
                     fn strict_decode(
@@ -124,19 +126,29 @@ impl StrictDerive {
                 variants,
                 ..
             } => {
-                let read_variants = variants.iter().map(|var| {
+                let mut read_variants = Vec::with_capacity(variants.len());
+                for var in variants {
                     let var_name = &var.name;
                     let name = var.attr.variant_name(var_name);
-                    match &var.fields {
-                        ParsedFields::Unit => quote! {
-                            #name => ::core::result::Result::Ok(Self::#var_name),
-                        },
-                        ParsedFields::Unnamed(fields) if fields.is_empty() => quote! {
-                            #name => ::core::result::Result::Ok(Self::#var_name()),
-                        },
-                        ParsedFields::Named(fields) if fields.is_empty() => quote! {
-                            #name => ::core::result::Result::Ok(Self::#var_name {}),
-                        },
+                    let empty_ctor = match &var.fields {
+                        ParsedFields::Unit => Some(quote! { Self::#var_name }),
+                        ParsedFields::Unnamed(fields) if fields.is_empty() => {
+                            Some(quote! { Self::#var_name() })
+                        }
+                        ParsedFields::Named(fields) if fields.is_empty() => {
+                            Some(quote! { Self::#var_name {} })
+                        }
+                        _ => None,
+                    };
+                    if let Some(ctor) = empty_ctor {
+                        read_variants.push(quote! {
+                            #name => ::core::result::Result::Ok(#ctor),
+                        });
+                        continue;
+                    }
+                    var.fields.validate_field_count(var_name.span(), "enum variant")?;
+                    let arm = match &var.fields {
+                        ParsedFields::Unit => unreachable!(),
                         ParsedFields::Unnamed(fields) => {
                             let inner = derive_tuple_fields(fields, quote! { Self::#var_name });
                             quote! {
@@ -153,8 +165,9 @@ impl StrictDerive {
                                 }),
                             }
                         }
-                    }
-                });
+                    };
+                    read_variants.push(arm);
+                }
 
                 quote! {
                     fn strict_decode(

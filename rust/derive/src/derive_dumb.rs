@@ -40,6 +40,17 @@ impl StrictDerive {
 
         let crate_name = &self.conf.strict_crate;
 
+        if let DataInner::Enum { variants, .. } = &self.inner {
+            let mut dumb_variants = variants.iter().filter(|var| var.attr.dumb);
+            let _ = dumb_variants.next();
+            if let Some(dup) = dumb_variants.next() {
+                return Err(Error::new_spanned(
+                    &dup.name,
+                    "only a single enum variant may be marked with `#[strict_type(dumb)]`",
+                ));
+            }
+        }
+
         let body = if let Some(ref dumb_expr) = self.conf.dumb {
             quote! {
                 fn strict_dumb() -> Self {

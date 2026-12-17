@@ -23,28 +23,24 @@
 
 use alloc::collections::BTreeSet;
 use alloc::string::String;
-use alloc::vec;
 use core::any;
 use core::fmt::{Debug, Display};
 use core::marker::PhantomData;
 
-use crate::{LibName, TypeName, VariantName};
+use crate::{LibName, TypeName, VariantName, LIB_EMBEDDED};
 
 pub fn type_name<T>() -> String {
-    fn get_ident(path: &str) -> &str {
-        path.rsplit_once("::").map(|(_, n)| n.trim()).unwrap_or(path)
-    }
-
-    let name = any::type_name::<T>().replace('&', "");
-    let mut ident = vec![];
-    for mut arg in name.split([',', '<', '>', '(', ')']) {
-        arg = arg.trim();
-        if arg.is_empty() {
+    let raw = any::type_name::<T>();
+    let mut out = String::with_capacity(raw.len());
+    for seg in raw.split([',', '<', '>', '(', ')', '&']) {
+        let seg = seg.trim();
+        if seg.is_empty() {
             continue;
         }
-        ident.push(get_ident(arg));
+        let ident = seg.rsplit_once("::").map(|(_, n)| n.trim()).unwrap_or(seg);
+        out.push_str(ident);
     }
-    ident.join("")
+    out
 }
 
 #[derive(Clone, Eq, PartialEq, Debug, Display, Error)]
@@ -69,6 +65,8 @@ where T: StrictType + Default
 
 pub trait StrictType: Sized {
     const STRICT_LIB_NAME: &'static str;
+    #[doc(hidden)]
+    const IS_U8: bool = false;
     fn strict_name() -> Option<TypeName> { Some(tn!(type_name::<Self>())) }
 }
 
@@ -77,7 +75,7 @@ impl<T: StrictType> StrictType for &T {
 }
 
 impl<T> StrictType for PhantomData<T> {
-    const STRICT_LIB_NAME: &'static str = "";
+    const STRICT_LIB_NAME: &'static str = LIB_EMBEDDED;
 }
 
 pub trait StrictProduct: StrictType + StrictDumb {}
@@ -85,7 +83,7 @@ pub trait StrictProduct: StrictType + StrictDumb {}
 pub trait StrictTuple: StrictProduct {
     const FIELD_COUNT: u8;
     fn strict_check_fields() {
-        let name = Self::strict_name().unwrap_or_else(|| tn!("__unnamed"));
+        let name = Self::strict_name().unwrap_or(tn!("__unnamed"));
         assert_ne!(
             Self::FIELD_COUNT,
             0,
@@ -98,7 +96,7 @@ pub trait StrictTuple: StrictProduct {
         Self::strict_check_fields();
         TypeInfo {
             lib: libname!(Self::STRICT_LIB_NAME),
-            name: Self::strict_name().map(|name| tn!(name)),
+            name: Self::strict_name(),
             cls: TypeClass::Tuple(Self::FIELD_COUNT),
             dumb: Self::strict_dumb(),
         }
@@ -109,7 +107,7 @@ pub trait StrictStruct: StrictProduct {
     const ALL_FIELDS: &'static [&'static str];
 
     fn strict_check_fields() {
-        let name = Self::strict_name().unwrap_or_else(|| tn!("__unnamed"));
+        let name = Self::strict_name().unwrap_or(tn!("__unnamed"));
         assert!(
             !Self::ALL_FIELDS.is_empty(),
             "struct type {} does not contain a single field defined",
@@ -128,7 +126,7 @@ pub trait StrictStruct: StrictProduct {
         Self::strict_check_fields();
         TypeInfo {
             lib: libname!(Self::STRICT_LIB_NAME),
-            name: Self::strict_name().map(|name| tn!(name)),
+            name: Self::strict_name(),
             cls: TypeClass::Struct(Self::ALL_FIELDS),
             dumb: Self::strict_dumb(),
         }
@@ -139,7 +137,7 @@ pub trait StrictSum: StrictType {
     const ALL_VARIANTS: &'static [(u8, &'static str)];
 
     fn strict_check_variants() {
-        let name = Self::strict_name().unwrap_or_else(|| tn!("__unnamed"));
+        let name = Self::strict_name().unwrap_or(tn!("__unnamed"));
         assert!(
             !Self::ALL_VARIANTS.is_empty(),
             "type {} does not contain a single variant defined",
@@ -160,11 +158,12 @@ pub trait StrictSum: StrictType {
         );
     }
 
+    #[inline]
     fn variant_name_by_tag(tag: u8) -> Option<VariantName> {
         Self::ALL_VARIANTS
             .iter()
             .find(|(n, _)| *n == tag)
-            .map(|(_, variant_name)| vname!(*variant_name))
+            .map(|(_, variant_name)| VariantName::from_static(variant_name))
     }
 
     fn variant_ord(&self) -> u8 {
@@ -175,8 +174,7 @@ pub trait StrictSum: StrictType {
             }
         }
         unreachable!(
-            "not all variants are enumerated for {} enum in StrictUnion::all_variants \
-             implementation",
+            "not all variants are enumerated for {} enum in StrictSum::ALL_VARIANTS implementation",
             type_name::<Self>()
         )
     }
@@ -188,7 +186,7 @@ pub trait StrictUnion: StrictSum + StrictDumb {
         Self::strict_check_variants();
         TypeInfo {
             lib: libname!(Self::STRICT_LIB_NAME),
-            name: Self::strict_name().map(|name| tn!(name)),
+            name: Self::strict_name(),
             cls: TypeClass::Union(Self::ALL_VARIANTS),
             dumb: Self::strict_dumb(),
         }
@@ -213,7 +211,7 @@ where
         Self::strict_check_variants();
         TypeInfo {
             lib: libname!(Self::STRICT_LIB_NAME),
-            name: Self::strict_name().map(|name| tn!(name)),
+            name: Self::strict_name(),
             cls: TypeClass::Enum(Self::ALL_VARIANTS),
             dumb: Self::try_from(Self::ALL_VARIANTS[0].0)
                 .expect("first variant contains invalid value"),

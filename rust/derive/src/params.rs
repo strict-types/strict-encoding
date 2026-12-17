@@ -36,9 +36,6 @@ const ATTR: &str = "strict_type";
 const ATTR_CRATE: &str = "crate";
 const ATTR_LIB: &str = "lib";
 const ATTR_RENAME: &str = "rename";
-const ATTR_WITH: &str = "with";
-const ATTR_ENCODE_WITH: &str = "encode_with";
-const ATTR_DECODE_WITH: &str = "decode_with";
 const ATTR_DUMB: &str = "dumb";
 const ATTR_TAGS: &str = "tags";
 const ATTR_TAGS_ORDER: &str = "order";
@@ -55,11 +52,7 @@ fn base_container_rules() -> AttrReq {
         .mandatory(ATTR_LIB, ArgValueReq::required(ValueClass::Any))
         .arg(ATTR_RENAME, ArgValueReq::required(ValueClass::Str))
         .arg(ATTR_DUMB, ArgValueReq::required(ValueClass::Any))
-        .arg(ATTR_WITH, ArgValueReq::required(ValueClass::Path))
-        .arg(ATTR_ENCODE_WITH, ArgValueReq::required(ValueClass::Path))
-        .arg(ATTR_DECODE_WITH, ArgValueReq::required(ValueClass::Path))
         .arg(ATTR_TAGS, ArgValueReq::required(ValueClass::Ident))
-        .conflict(ATTR_WITH, &[ATTR_ENCODE_WITH, ATTR_DECODE_WITH])
 }
 
 thread_local! {
@@ -144,10 +137,6 @@ pub struct ContainerAttr {
     pub lib: Value,
     pub rename: Option<LitStr>,
     pub dumb: Option<Value>,
-    #[allow(dead_code)]
-    pub encode_with: Option<Path>,
-    #[allow(dead_code)]
-    pub decode_with: Option<Path>,
 }
 
 pub struct EnumAttr {
@@ -185,6 +174,25 @@ pub enum ParsedFields {
     Unit,
     Named(Vec<NamedFieldInfo>),
     Unnamed(Vec<UnnamedFieldInfo>),
+}
+
+impl ParsedFields {
+    pub fn validate_field_count(&self, span: Span, kind: &str) -> Result<u8> {
+        let count = match self {
+            ParsedFields::Unit => 0,
+            ParsedFields::Named(fields) => fields.iter().filter(|f| !f.attr.skip).count(),
+            ParsedFields::Unnamed(fields) => fields.iter().filter(|f| !f.attr.skip).count(),
+        };
+        if count == 0 {
+            return Err(Error::new(
+                span,
+                format!("{kind} must contain at least one non-skipped field"),
+            ));
+        }
+        u8::try_from(count).map_err(|_| {
+            Error::new(span, format!("{kind} cannot contain more than 255 non-skipped fields"))
+        })
+    }
 }
 
 pub struct ParsedVariant {
@@ -300,18 +308,12 @@ fn extract_container_attr(
         .and_then(Value::as_path)
         .cloned()
         .unwrap_or_else(|| parse_quote!(strict_encoding));
-    let with = params.value(ATTR_WITH).and_then(Value::as_path).cloned();
-    let encode_with =
-        params.value(ATTR_ENCODE_WITH).and_then(Value::as_path).cloned().or_else(|| with.clone());
-    let decode_with = params.value(ATTR_DECODE_WITH).and_then(Value::as_path).cloned().or(with);
     let conf = ContainerAttr {
         span: params.span(),
         strict_crate,
         lib,
         rename: params.str(ATTR_RENAME).cloned(),
         dumb: params.value(ATTR_DUMB).cloned(),
-        encode_with,
-        decode_with,
     };
     Ok((conf, params))
 }

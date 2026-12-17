@@ -24,12 +24,12 @@ at <https://docs.rs/strict_encoding_derive/>
 ## Usage
 
 To use the library, you need to reference the latest version of the
-[`strict_encoding`] crate in`[dependencies]` section of your project
+[`strict_encoding`] crate in `[dependencies]` section of your project
 `Cargo.toml`. This crate includes derivation macros from the present library by
 default.
 
 ```toml
-strict_encoding = "2.0"
+strict_encoding = "3.0"
 ```
 
 Library exports derivation macros `StrictType`, `StrictDumb`, `StrictEncode`,
@@ -42,6 +42,6 @@ Contribution guidelines can be found in [CONTRIBUTING](../../CONTRIBUTING.md)
 ## Licensing
 
 The libraries are distributed on the terms of Apache 2.0 opensource license.
-See [LICENCE](LICENSE) file for the license details.
+See [LICENSE](../../LICENSE) file for the license details.
 
 [`strict_encoding`]: https://crates.io/crates/strict_encoding

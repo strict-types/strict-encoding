@@ -40,7 +40,8 @@ impl StrictDerive {
                      instead when encoding parent structure.",
                 ));
             }
-            DataInner::Struct(ParsedFields::Named(fields)) => {
+            DataInner::Struct(ref parsed @ ParsedFields::Named(ref fields)) => {
+                parsed.validate_field_count(self.conf.span, "struct")?;
                 let mut orig_name = Vec::with_capacity(fields.len());
                 let mut field_name = Vec::with_capacity(fields.len());
                 for named_field in fields {
@@ -63,7 +64,8 @@ impl StrictDerive {
                     }
                 }
             }
-            DataInner::Struct(ParsedFields::Unnamed(fields)) => {
+            DataInner::Struct(ref parsed @ ParsedFields::Unnamed(ref fields)) => {
+                parsed.validate_field_count(self.conf.span, "tuple struct")?;
                 let no = fields
                     .iter()
                     .enumerate()
@@ -105,31 +107,28 @@ impl StrictDerive {
                 for var in variants {
                     let var_name = &var.name;
                     let name = var.attr.variant_name(var_name);
-                    match &var.fields {
-                        ParsedFields::Unit => {
-                            define_variants.push(quote! {
-                                .define_unit(vname!(#name))
-                            });
-                            write_variants.push(quote! {
-                                Self::#var_name => writer.write_unit(vname!(#name))?,
-                            });
-                        }
+                    let empty_pat = match &var.fields {
+                        ParsedFields::Unit => Some(quote! { Self::#var_name }),
                         ParsedFields::Unnamed(fields) if fields.is_empty() => {
-                            define_variants.push(quote! {
-                                .define_unit(vname!(#name))
-                            });
-                            write_variants.push(quote! {
-                                Self::#var_name() => writer.write_unit(vname!(#name))?,
-                            });
+                            Some(quote! { Self::#var_name() })
                         }
                         ParsedFields::Named(fields) if fields.is_empty() => {
-                            define_variants.push(quote! {
-                                .define_unit(vname!(#name))
-                            });
-                            write_variants.push(quote! {
-                                Self::#var_name {} => writer.write_unit(vname!(#name))?,
-                            });
+                            Some(quote! { Self::#var_name {} })
                         }
+                        _ => None,
+                    };
+                    if let Some(pat) = empty_pat {
+                        define_variants.push(quote! {
+                            .define_unit(vname!(#name))
+                        });
+                        write_variants.push(quote! {
+                            #pat => writer.write_unit(vname!(#name))?,
+                        });
+                        continue;
+                    }
+                    var.fields.validate_field_count(var_name.span(), "enum variant")?;
+                    match &var.fields {
+                        ParsedFields::Unit => unreachable!(),
                         ParsedFields::Unnamed(fields) => {
                             let mut field_ty = Vec::with_capacity(fields.len());
                             let mut field_pat = Vec::with_capacity(fields.len());

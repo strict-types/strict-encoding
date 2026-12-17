@@ -31,7 +31,7 @@ mod common;
 
 use amplify::confined::small_vec;
 use strict_encoding::{
-    tn, StrictDeserialize, StrictSerialize, StrictStruct, StrictSum, StrictType,
+    tn, StrictDeserialize, StrictSerialize, StrictStruct, StrictSum, StrictTuple, StrictType,
 };
 
 const TEST_LIB: &str = "TestLib";
@@ -160,6 +160,26 @@ fn rename_variant() -> common::Result {
     }
 
     assert_eq!(Enum::ALL_VARIANTS, &[(0, "mustCamelize"), (1, "correctName")]);
+
+    Ok(())
+}
+
+#[test]
+fn skip_tuple_field() -> common::Result {
+    #[derive(Clone, PartialEq, Eq, Debug, Default)]
+    #[derive(StrictType, StrictEncode, StrictDecode)]
+    #[strict_type(lib = TEST_LIB)]
+    struct TupleSkip(u8, #[strict_type(skip)] u32, u16);
+    impl StrictSerialize for TupleSkip {}
+    impl StrictDeserialize for TupleSkip {}
+
+    assert_eq!(TupleSkip::FIELD_COUNT, 2);
+
+    let val = TupleSkip(7, 0xDEAD_BEEF, 0x0102);
+    let bytes = val.to_strict_serialized::<16>().unwrap();
+    assert_eq!(bytes.as_slice(), &[7, 0x02, 0x01]);
+    let decoded = TupleSkip::from_strict_serialized::<16>(bytes).unwrap();
+    assert_eq!(decoded, TupleSkip(7, 0, 0x0102));
 
     Ok(())
 }

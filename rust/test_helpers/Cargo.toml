@@ -16,4 +16,4 @@ readme = "../README.md"
 
 [dependencies]
 amplify = { workspace = true, features = ["std", "derive"] }
-strict_encoding = { version = "2.9.1", path = "..", features = ["std"] }
+strict_encoding = { version = "3.0.0-beta.1", path = "..", features = ["std"] }

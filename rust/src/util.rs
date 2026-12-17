@@ -23,11 +23,9 @@
 
 use core::cmp::Ordering;
 use core::fmt::{self, Display, Formatter};
-use core::hash::{Hash, Hasher};
 
-use crate::{ReadStruct, VariantName, WriteStruct, STRICT_TYPES_LIB};
+use crate::{VariantName, STRICT_TYPES_LIB};
 
-// TODO: Control that min > max!
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Sizing {
@@ -37,9 +35,6 @@ pub struct Sizing {
 impl_strict_struct!(Sizing, STRICT_TYPES_LIB; min, max);
 
 impl Sizing {
-    // TODO: Remove (in strict-types use Array with size 1 for char types instead).
-    pub const ONE: Sizing = Sizing { min: 1, max: 1 };
-
     pub const U8: Sizing = Sizing {
         min: 0,
         max: u8::MAX as u64,
@@ -60,12 +55,19 @@ impl Sizing {
         max: u16::MAX as u64,
     };
 
-    pub const fn new(min: u64, max: u64) -> Self { Sizing { min, max } }
+    #[inline]
+    pub const fn new(min: u64, max: u64) -> Self {
+        assert!(min <= max, "Sizing min must be less than or equal to max");
+        Sizing { min, max }
+    }
 
+    #[inline]
     pub const fn fixed(len: u64) -> Self { Sizing { min: len, max: len } }
 
+    #[inline]
     pub const fn is_fixed(&self) -> bool { self.min == self.max }
 
+    #[inline]
     pub const fn check(&self, len: usize) -> bool {
         let len = len as u64;
         len >= self.min && len <= self.max
@@ -84,7 +86,7 @@ impl Display for Sizing {
     }
 }
 
-#[derive(Clone, Eq, Debug)]
+#[derive(Clone, Eq, PartialEq, Hash, Debug)]
 pub struct Variant {
     pub name: VariantName,
     pub tag: u8,
@@ -92,7 +94,7 @@ pub struct Variant {
 impl_strict_struct!(Variant, STRICT_TYPES_LIB; name, tag);
 
 #[cfg(feature = "serde")]
-// The manual serde implementation is needed due to `Variant` bein used as a key in maps (like enum
+// The manual serde implementation is needed due to `Variant` being used as a key in maps (like enum
 // or union fields), and serde text implementations such as JSON can't serialize map keys if they
 // are not strings. This solves the issue, by putting string serialization of `Variant` for
 // human-readable serializers
@@ -162,43 +164,35 @@ mod _serde {
 }
 
 impl Variant {
-    pub fn named(tag: u8, name: VariantName) -> Variant { Variant { name, tag } }
+    #[inline]
+    pub const fn named(tag: u8, name: VariantName) -> Variant { Variant { name, tag } }
 
-    pub fn none() -> Variant {
+    #[inline]
+    pub const fn none() -> Variant {
         Variant {
-            name: vname!("none"),
+            name: VariantName::from_static("none"),
             tag: 0,
         }
     }
-    pub fn some() -> Variant {
+
+    #[inline]
+    pub const fn some() -> Variant {
         Variant {
-            name: vname!("some"),
+            name: VariantName::from_static("some"),
             tag: 1,
         }
     }
 }
 
-impl PartialEq for Variant {
-    fn eq(&self, other: &Self) -> bool { self.tag == other.tag || self.name == other.name }
-}
-
 impl PartialOrd for Variant {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
 }
 
-impl Hash for Variant {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.tag.hash(state);
-        self.name.hash(state);
-    }
-}
-
 impl Ord for Variant {
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        if self == other {
-            return Ordering::Equal;
-        }
-        self.tag.cmp(&other.tag)
+        (self.tag, &self.name).cmp(&(other.tag, &other.name))
     }
 }
 
@@ -213,9 +207,37 @@ impl Display for Variant {
 mod test {
     #![allow(unused)]
 
+    use alloc::collections::BTreeMap;
     use alloc::vec::Vec;
 
     use crate::*;
+
+    #[test]
+    fn variant_eq_ord_invariants() {
+        let a0 = Variant::named(0, vname!("a"));
+        let b0 = Variant::named(0, vname!("b"));
+        let b1 = Variant::named(1, vname!("b"));
+
+        assert_ne!(a0, b0);
+        assert_ne!(b0, b1);
+        assert_ne!(a0, b1);
+        assert!(a0 < b0);
+        assert!(b0 < b1);
+        assert!(a0 < b1);
+
+        let mut map = BTreeMap::new();
+        map.insert(a0.clone(), 1);
+        map.insert(b0.clone(), 2);
+        map.insert(b1.clone(), 3);
+        assert_eq!(map.len(), 3);
+        assert_eq!(map.get(&a0), Some(&1));
+        assert_eq!(map.get(&b0), Some(&2));
+        assert_eq!(map.get(&b1), Some(&3));
+    }
+
+    #[test]
+    #[should_panic(expected = "Sizing min must be less than or equal to max")]
+    fn sizing_invalid_bounds_panics() { let _ = Sizing::new(10, 5); }
 
     #[cfg(feature = "serde")]
     #[test]

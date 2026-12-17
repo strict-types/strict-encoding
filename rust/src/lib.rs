@@ -21,6 +21,7 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
+#![forbid(unsafe_code)]
 #![deny(
     non_upper_case_globals,
     non_camel_case_types,
@@ -43,13 +44,11 @@ extern crate amplify;
 extern crate serde;
 
 #[cfg(feature = "derive")]
-pub use derive::{StrictDecode, StrictDumb, StrictEncode, StrictType};
+pub use strict_encoding_derive::{
+    self as derive, StrictDecode, StrictDumb, StrictEncode, StrictType,
+};
 #[cfg(not(feature = "derive"))]
-use derive::{StrictDecode, StrictDumb, StrictEncode, StrictType};
-#[cfg(feature = "derive")]
-pub use strict_encoding_derive as derive;
-#[cfg(not(feature = "derive"))]
-use strict_encoding_derive as derive;
+use strict_encoding_derive::{self as derive, StrictDecode, StrictDumb, StrictEncode, StrictType};
 
 #[macro_use]
 mod macros;
@@ -77,12 +76,8 @@ pub use stl::{Bool, InvalidRString, RString, RestrictedCharSet, U1, U2, U3, U4, 
 pub use traits::*;
 pub use types::*;
 pub use util::{Sizing, Variant};
-pub use writer::{SplitParent, StrictParent, StrictWriter, StructWriter, UnionWriter};
+pub use writer::{StrictWriter, StructWriter, UnionWriter};
 
-#[deprecated(since = "2.2.0", note = "use LIB_EMBEDDED")]
-pub const NO_LIB: &str = LIB_EMBEDDED;
-#[deprecated(since = "2.2.0", note = "use LIB_NAME_STD")]
-pub const STD_LIB: &str = "StdLib";
 pub const LIB_EMBEDDED: &str = "_";
 pub const LIB_NAME_STD: &str = "Std";
 pub const STRICT_TYPES_LIB: &str = "StrictTypes";

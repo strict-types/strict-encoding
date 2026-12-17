@@ -60,8 +60,9 @@ impl StrictDerive {
                 };
                 let impl_inner = match fields {
                     ParsedFields::Unit => TokenStream2::new(),
-                    ParsedFields::Named(fields) => {
-                        let names = fields
+                    ParsedFields::Named(named_fields) => {
+                        fields.validate_field_count(self.conf.span, "struct")?;
+                        let names = named_fields
                             .iter()
                             .filter(|f| !f.attr.skip)
                             .map(|f| f.attr.field_name(&f.name));
@@ -71,10 +72,11 @@ impl StrictDerive {
                             ];
                         })
                     }
-                    ParsedFields::Unnamed(fields) => {
-                        let field_count = fields.len();
+                    ParsedFields::Unnamed(_) => {
+                        let field_count =
+                            fields.validate_field_count(self.conf.span, "tuple struct")?;
                         self.impl_trait(quote!(StrictTuple), quote! {
-                            const FIELD_COUNT: u8 = #field_count as u8;
+                            const FIELD_COUNT: u8 = #field_count;
                         })
                     }
                 };
@@ -159,12 +161,28 @@ impl StrictDerive {
 }
 
 fn derive_sum_body(variants: &[ParsedVariant], tags: VariantTags) -> Result<TokenStream2> {
+    if variants.len() > 256 {
+        return Err(Error::new(
+            proc_macro2::Span::call_site(),
+            "enum cannot have more than 256 variants",
+        ));
+    }
+
     let mut orders = Vec::with_capacity(variants.len());
     let mut idents = Vec::with_capacity(variants.len());
     let mut renames = Vec::with_capacity(variants.len());
 
     for (index, variant) in variants.iter().enumerate() {
         let name = &variant.name;
+        match &variant.fields {
+            ParsedFields::Named(f) if !f.is_empty() => {
+                variant.fields.validate_field_count(name.span(), "enum variant")?;
+            }
+            ParsedFields::Unnamed(f) if !f.is_empty() => {
+                variant.fields.validate_field_count(name.span(), "enum variant")?;
+            }
+            _ => {}
+        }
         let rename = variant.attr.variant_name(name);
         let tag = match (tags, &variant.attr.tag) {
             (_, Some(tag)) => tag.to_token_stream(),

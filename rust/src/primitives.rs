@@ -78,63 +78,22 @@ impl Primitive {
     pub const RESERVED: Primitive = Primitive(0x80);
     pub const F16B: Primitive = Primitive(0xC0);
 
-    pub const FLOAT_RESERVED_1: Primitive = Primitive(0xC1);
-    pub const FLOAT_RESERVED_2: Primitive = Primitive(0xC3);
-    pub const FLOAT_RESERVED_3: Primitive = Primitive(0xC5);
-    pub const FLOAT_RESERVED_4: Primitive = Primitive(0xC6);
-    pub const FLOAT_RESERVED_5: Primitive = Primitive(0xC7);
-    pub const FLOAT_RESERVED_6: Primitive = Primitive(0xC9);
-    pub const FLOAT_RESERVED_7: Primitive = Primitive(0xCB);
-    pub const FLOAT_RESERVED_8: Primitive = Primitive(0xCC);
-    pub const FLOAT_RESERVED_9: Primitive = Primitive(0xCD);
-    pub const FLOAT_RESERVED_10: Primitive = Primitive(0xCE);
-    pub const FLOAT_RESERVED_11: Primitive = Primitive(0xCF);
-    pub const FLOAT_RESERVED_12: Primitive = Primitive(0xD1);
-    pub const FLOAT_RESERVED_13: Primitive = Primitive(0xD2);
-    pub const FLOAT_RESERVED_14: Primitive = Primitive(0xD3);
-    pub const FLOAT_RESERVED_15: Primitive = Primitive(0xD4);
-    pub const FLOAT_RESERVED_16: Primitive = Primitive(0xD5);
-    pub const FLOAT_RESERVED_17: Primitive = Primitive(0xD6);
-    pub const FLOAT_RESERVED_18: Primitive = Primitive(0xD7);
-    pub const FLOAT_RESERVED_19: Primitive = Primitive(0xD8);
-    pub const FLOAT_RESERVED_20: Primitive = Primitive(0xD9);
-    pub const FLOAT_RESERVED_21: Primitive = Primitive(0xDA);
-    pub const FLOAT_RESERVED_22: Primitive = Primitive(0xDB);
-    pub const FLOAT_RESERVED_23: Primitive = Primitive(0xDC);
-    pub const FLOAT_RESERVED_24: Primitive = Primitive(0xDE);
-    pub const FLOAT_RESERVED_25: Primitive = Primitive(0xDF);
+    #[inline]
+    pub const fn is_float_reserved(self) -> bool {
+        matches!(self.info().ty, NumCls::Float)
+            && !matches!(
+                self,
+                Self::F16B
+                    | Self::F16
+                    | Self::F32
+                    | Self::F64
+                    | Self::F80
+                    | Self::F128
+                    | Self::F256
+            )
+    }
 
-    pub const FLOAT_RESERVED_26: Primitive = Primitive(0xE1);
-    pub const FLOAT_RESERVED_27: Primitive = Primitive(0xE2);
-    pub const FLOAT_RESERVED_28: Primitive = Primitive(0xE3);
-    pub const FLOAT_RESERVED_29: Primitive = Primitive(0xE4);
-    pub const FLOAT_RESERVED_30: Primitive = Primitive(0xE5);
-    pub const FLOAT_RESERVED_31: Primitive = Primitive(0xE6);
-    pub const FLOAT_RESERVED_32: Primitive = Primitive(0xE7);
-    pub const FLOAT_RESERVED_33: Primitive = Primitive(0xE8);
-    pub const FLOAT_RESERVED_34: Primitive = Primitive(0xE9);
-    pub const FLOAT_RESERVED_35: Primitive = Primitive(0xEA);
-    pub const FLOAT_RESERVED_36: Primitive = Primitive(0xEB);
-    pub const FLOAT_RESERVED_37: Primitive = Primitive(0xEC);
-    pub const FLOAT_RESERVED_38: Primitive = Primitive(0xEE);
-    pub const FLOAT_RESERVED_39: Primitive = Primitive(0xEF);
-
-    pub const FLOAT_RESERVED_40: Primitive = Primitive(0xF0);
-    pub const FLOAT_RESERVED_41: Primitive = Primitive(0xF1);
-    pub const FLOAT_RESERVED_42: Primitive = Primitive(0xF2);
-    pub const FLOAT_RESERVED_43: Primitive = Primitive(0xF3);
-    pub const FLOAT_RESERVED_44: Primitive = Primitive(0xF4);
-    pub const FLOAT_RESERVED_45: Primitive = Primitive(0xF5);
-    pub const FLOAT_RESERVED_46: Primitive = Primitive(0xF6);
-    pub const FLOAT_RESERVED_47: Primitive = Primitive(0xF7);
-    pub const FLOAT_RESERVED_48: Primitive = Primitive(0xF8);
-    pub const FLOAT_RESERVED_49: Primitive = Primitive(0xF9);
-    pub const FLOAT_RESERVED_50: Primitive = Primitive(0xFA);
-    pub const FLOAT_RESERVED_51: Primitive = Primitive(0xFB);
-    pub const FLOAT_RESERVED_52: Primitive = Primitive(0xFC);
-    pub const FLOAT_RESERVED_53: Primitive = Primitive(0xFE);
-    pub const FLOAT_RESERVED_54: Primitive = Primitive(0xFF);
-
+    #[inline]
     pub const fn unsigned(bytes: u16) -> Self {
         Primitive(
             NumInfo {
@@ -175,11 +134,15 @@ impl Primitive {
         )
     }
 
+    #[inline]
     pub const fn from_code(code: u8) -> Self { Primitive(code) }
+    #[inline]
     pub const fn into_code(self) -> u8 { self.0 }
 
+    #[inline]
     pub const fn info(self) -> NumInfo { NumInfo::from_code(self.0) }
 
+    #[inline]
     pub const fn byte_size(self) -> u16 { self.info().byte_size() }
 }
 
@@ -189,7 +152,7 @@ impl Display for Primitive {
             Primitive::UNIT => return f.write_str("()"),
             Primitive::BYTE => return f.write_str("Byte"),
             Primitive::F16B => return f.write_str("F16b"),
-            Primitive::RESERVED => unreachable!("reserved primitive value"),
+            Primitive::RESERVED => return f.write_str("Reserved"),
             _ => {}
         }
 
@@ -236,9 +199,8 @@ impl NumSize {
     pub(super) const fn from_bytes(bytes: u16) -> Self {
         NumSize(if bytes < 0x20 {
             NumSizeInner::Bytes(bytes as u8)
-        } else if !bytes.is_multiple_of(16) {
-            unreachable!()
         } else {
+            assert!(bytes.is_multiple_of(16), "primitive byte size >= 32 must be a multiple of 16");
             NumSizeInner::Factored((bytes / 16 - 2) as u8)
         })
     }
@@ -367,5 +329,28 @@ mod test {
     fn spec_byte_size() {
         assert_eq!(Primitive::UNIT.byte_size(), 0);
         assert_eq!(Primitive::BYTE.byte_size(), 1);
+        assert_eq!(alloc::string::ToString::to_string(&Primitive::RESERVED), "Reserved");
+    }
+
+    #[test]
+    fn float_reserved_detection() {
+        let valid_floats = [
+            Primitive::F16B,
+            Primitive::F16,
+            Primitive::F32,
+            Primitive::F64,
+            Primitive::F80,
+            Primitive::F128,
+            Primitive::F256,
+        ];
+        for p in valid_floats {
+            assert!(!p.is_float_reserved());
+        }
+        assert!(!Primitive::U8.is_float_reserved());
+        assert!(!Primitive::RESERVED.is_float_reserved());
+
+        let reserved_count =
+            (0xC0u8..=0xFF).map(Primitive::from_code).filter(|p| p.is_float_reserved()).count();
+        assert_eq!(reserved_count, 64 - valid_floats.len());
     }
 }

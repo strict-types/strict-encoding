@@ -15,7 +15,7 @@ exclude = ["derive", "test_helpers"]
 
 [dependencies]
 amplify = { workspace = true, features = ["alloc", "derive", "ascii", "hex"] }
-strict_encoding_derive = { version = "2.9.1", path = "derive" }
+strict_encoding_derive = { version = "3.0.0-beta.1", path = "derive" }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]

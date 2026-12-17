@@ -25,28 +25,25 @@
 #![recursion_limit = "256"]
 #![forbid(unsafe_code)]
 
-//! Derivation macros for strict encoding. To learn more about the strict
-//! encoding please check `strict_encoding` crate.
+//! Derivation macros for strict encoding. To learn more about strict encoding
+//! please check the `strict_encoding` crate.
 //!
 //! # Derivation macros
 //!
-//! Library exports derivation macros `#[derive(`[`StrictEncode`]`)]`,
-//! `#[derive(`[`StrictDecode`]`)]`, which can be added on top of any structure
-//! you'd like to support string encoding (see Example section below).
+//! This library exports the following derivation macros:
+//! - `#[derive(`[`StrictDumb`]`)]`
+//! - `#[derive(`[`StrictType`]`)]`
+//! - `#[derive(`[`StrictEncode`]`)]`
+//! - `#[derive(`[`StrictDecode`]`)]`
 //!
-//! Encoding/decoding implemented by both of these macros may be configured at
-//! type and individual field level using `#[strict_type(...)]` attributes.
+//! # Attributes
 //!
-//! # Attribute
-//!
-//! [`StrictEncode`] and [`StrictDecode`] behavior can be customized with
-//! `#[strict_encoding(...)]` attribute, which accepts different arguments
-//! depending to which part of the data type it is applied.
-//!
-//! ## Attribute arguments at type declaration level
-//!
-//! Derivation macros accept `#[strict_encoding()]` attribute with the following
-//! arguments:
+//! Behavior of the derivation macros can be customized with the `#[strict_type(...)]`
+//! attribute at container, variant, and field levels:
+//! - **Container level**: `lib = ...` (required), `crate = ...`, `rename = "..."`, `dumb = ...`,
+//!   `tags = repr | order | custom`, `into_u8`, `try_from_u8`.
+//! - **Variant level**: `tag = ...`, `rename = "..."`, `dumb`.
+//! - **Field level**: `rename = "..."`, `dumb = ...`, `skip`.
 
 #[macro_use]
 extern crate quote;
@@ -103,4 +100,73 @@ pub fn derive_strict_decode(input: TokenStream) -> TokenStream {
         .and_then(|engine| engine.derive_decode())
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use syn::DeriveInput;
+
+    use crate::params::StrictDerive;
+
+    #[test]
+    fn reject_all_skipped_struct_and_tuple() {
+        let input: DeriveInput = parse_quote! {
+            #[strict_type(lib = "TestLib")]
+            struct AllSkippedNamed {
+                #[strict_type(skip)]
+                a: u8,
+            }
+        };
+        let engine = StrictDerive::try_from(input).unwrap();
+        assert!(engine.derive_type().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("non-skipped field"));
+
+        let input: DeriveInput = parse_quote! {
+            #[strict_type(lib = "TestLib")]
+            struct AllSkippedTuple(#[strict_type(skip)] u8, #[strict_type(skip)] u16);
+        };
+        let engine = StrictDerive::try_from(input).unwrap();
+        assert!(engine.derive_type().unwrap_err().to_string().contains("non-skipped field"));
+    }
+
+    #[test]
+    fn reject_all_skipped_enum_variant() {
+        let input: DeriveInput = parse_quote! {
+            #[strict_type(lib = "TestLib", tags = order)]
+            enum BadEnum {
+                Ok(u8),
+                Bad(#[strict_type(skip)] u16),
+            }
+        };
+        let engine = StrictDerive::try_from(input).unwrap();
+        assert!(engine.derive_type().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("non-skipped field"));
+    }
+
+    #[test]
+    fn reject_duplicate_dumb_variants() {
+        let input: DeriveInput = parse_quote! {
+            #[strict_type(lib = "TestLib", tags = repr)]
+            #[repr(u8)]
+            enum TwoDumbs {
+                #[strict_type(dumb)]
+                A = 0,
+                #[strict_type(dumb)]
+                B = 1,
+            }
+        };
+        let engine = StrictDerive::try_from(input).unwrap();
+        assert!(engine.derive_dumb().unwrap_err().to_string().contains("only a single"));
+    }
+
+    #[test]
+    fn reject_removed_with_attribute() {
+        let input: DeriveInput = parse_quote! {
+            #[strict_type(lib = "TestLib", with = custom_mod)]
+            struct Unsupported(u8);
+        };
+        assert!(StrictDerive::try_from(input).is_err());
+    }
 }
