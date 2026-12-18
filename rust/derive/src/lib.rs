@@ -47,8 +47,8 @@
 //! Behavior of the derivation macros can be customized with `#[strict_type(...)]` (shared with
 //! `strict_types` derive macros so a single attribute works across all four traits) or
 //! `#[strict_encoding(...)]`:
-//! - **Container level**: `crate = ...`, `tags = repr | order | custom` (required for enums).
-//!   Type-system parameters `lib = ...`, `rename = "..."`, `dumb = ...`, `into_u8`, and
+//! - **Container level**: `crate` / `crate = ...`, `tags = repr | order | custom` (required for
+//!   enums). Type-system parameters `lib = ...`, `rename = "..."`, `dumb = ...`, `into_u8`, and
 //!   `try_from_u8` are accepted as optional ignored parameters for seamless coexistence with
 //!   `#[derive(StrictDumb, StrictType)]`.
 //! - **Variant level**: `tag = ...` (`u8` integer literal). `rename = "..."` and `dumb` are
@@ -532,5 +532,30 @@ mod tests {
         assert!(enc.contains("custom_encoding_crate :: StrictEncode"));
         assert!(!enc.contains("custom_types_crate"));
         assert!(dec.contains("custom_encoding_crate :: StrictDecode"));
+
+        let bare_crate_st: DeriveInput = parse_quote! {
+            #[strict_type(lib = "TestLib", crate)]
+            struct BareCrateSt(u8);
+        };
+        let engine = StrictDerive::try_from(bare_crate_st).unwrap();
+        assert!(engine.derive_encode().unwrap().to_string().contains("crate :: StrictEncode"));
+        assert!(engine.derive_decode().unwrap().to_string().contains("crate :: StrictDecode"));
+
+        let bare_crate_se: DeriveInput = parse_quote! {
+            #[strict_encoding(crate)]
+            struct BareCrateSe(u8);
+        };
+        let engine = StrictDerive::try_from(bare_crate_se).unwrap();
+        assert!(engine.derive_encode().unwrap().to_string().contains("crate :: StrictEncode"));
+
+        let bad_crate: DeriveInput = parse_quote! {
+            #[strict_type(crate = 123)]
+            struct InvalidCrate(u8);
+        };
+        assert!(StrictDerive::try_from(bad_crate)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("expected a path"));
     }
 }

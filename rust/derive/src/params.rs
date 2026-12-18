@@ -46,7 +46,7 @@ const ATTR_TRY_FROM_U8: &str = "try_from_u8";
 
 fn struct_container_rules(attr_name: &'static str) -> AttrReq {
     AttrReq::new(attr_name)
-        .arg(ATTR_CRATE, ArgValueReq::required(ValueClass::Path))
+        .arg(ATTR_CRATE, ArgValueReq::Optional(ValueClass::Path))
         .arg(ATTR_LIB, ArgValueReq::required(ValueClass::Any))
         .arg(ATTR_RENAME, ArgValueReq::required(ValueClass::Str))
         .arg(ATTR_DUMB, ArgValueReq::required(ValueClass::Any))
@@ -333,6 +333,15 @@ fn parse_fields(fields: Fields) -> Result<ParsedFields> {
     }
 }
 
+fn crate_from_attr(attr: &ParametrizedAttr) -> Option<Path> {
+    attr.has(ATTR_CRATE).then(|| {
+        attr.value(ATTR_CRATE)
+            .and_then(Value::as_path)
+            .cloned()
+            .unwrap_or_else(|| parse_quote!(crate))
+    })
+}
+
 fn extract_container_attr(
     st: Option<&ParametrizedAttr>,
     se: Option<&ParametrizedAttr>,
@@ -340,10 +349,8 @@ fn extract_container_attr(
 ) -> ContainerAttr {
     let span = se.or(st).map(ParametrizedAttr::span).unwrap_or_else(|| item_ident.span());
     let strict_crate = se
-        .and_then(|a| a.value(ATTR_CRATE))
-        .or_else(|| st.and_then(|a| a.value(ATTR_CRATE)))
-        .and_then(Value::as_path)
-        .cloned()
+        .and_then(crate_from_attr)
+        .or_else(|| st.and_then(crate_from_attr))
         .unwrap_or_else(|| parse_quote!(strict_encoding));
     ContainerAttr { span, strict_crate }
 }

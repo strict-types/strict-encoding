@@ -40,7 +40,8 @@ v3.0.
 Both `#[strict_type(...)]` and `#[strict_encoding(...)]` are supported so types deriving all four
 traits (`StrictDumb`, `StrictType`, `StrictEncode`, `StrictDecode`) share a single attribute:
 
-- **Container level**: `crate = ...`, `tags = repr | order | custom` (required for enums).
+- **Container level**: `crate` / `crate = ...` (defaults to `strict_encoding` when omitted, or
+  `crate` when passed without `= ...`), `tags = repr | order | custom` (required for enums).
   Type-system arguments `lib = ...`, `rename = "..."`, `dumb = ...`, `into_u8`, and `try_from_u8`
   are accepted as optional ignored parameters.
 - **Variant level**: `tag = ...` (`u8` integer literal; `rename = "..."` and `dumb` accepted and

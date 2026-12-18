@@ -46,7 +46,7 @@ pub use strict_encoding_derive::{self as derive, StrictDecode, StrictEncode};
 mod embedded;
 mod error;
 mod reader;
-mod traits;
+pub mod traits;
 mod writer;
 #[cfg(test)]
 pub(crate) mod test;
