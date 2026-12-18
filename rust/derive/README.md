@@ -5,7 +5,7 @@
 ![Lints](https://github.com/strict-types/strict-encoding/workflows/Lints/badge.svg)
 [![codecov](https://codecov.io/gh/strict-types/strict-encoding/branch/master/graph/badge.svg)](https://codecov.io/gh/strict-types/strict-encoding)
 
-[![crates.io](https://meritbadge.herokuapp.com/strict_encoding_derive)](https://crates.io/crates/strict_encoding_derive)
+[![crates.io](https://img.shields.io/crates/v/strict_encoding_derive)](https://crates.io/crates/strict_encoding_derive)
 [![Docs](https://docs.rs/strict_encoding_derive/badge.svg)](https://docs.rs/strict_encoding_derive)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 [![Apache-2 licensed](https://img.shields.io/crates/l/strict_encoding_derive)](../../LICENSE)
@@ -40,14 +40,24 @@ v3.0.
 Both `#[strict_type(...)]` and `#[strict_encoding(...)]` are supported so types deriving all four
 traits (`StrictDumb`, `StrictType`, `StrictEncode`, `StrictDecode`) share a single attribute:
 
-- **Container level**: `crate` / `crate = ...` (defaults to `strict_encoding` when omitted, or
-  `crate` when passed without `= ...`), `tags = repr | order | custom` (required for enums).
-  Type-system arguments `lib = ...`, `rename = "..."`, `dumb = ...`, `into_u8`, and `try_from_u8`
-  are accepted as optional ignored parameters.
+- **Container level**:
+  - `crate` / `crate = ...`: defaults to `strict_encoding` when omitted, or `crate` when passed
+    without `= ...`. `#[strict_encoding(crate = ...)]` takes precedence over
+    `#[strict_type(crate = ...)]`; if `#[strict_type(crate = custom_types)]` points to a crate that
+    does not re-export `strict_encoding`'s root traits, add
+    `#[strict_encoding(crate = strict_encoding)]`.
+  - `tags = repr | order | custom`: required for enums and rejected on structs.
+  - `rename = "..."`: overrides the deterministic type name reported in `EnumTagNotKnown` /
+    `UnionTagNotKnown` (`#[strict_encoding(rename = "...")]` takes precedence over
+    `#[strict_type(rename = "...")]`, falling back to the bare Rust identifier).
+  - Type-system arguments `lib = ...`, `dumb = ...`, `into_u8`, and `try_from_u8` are accepted as
+    optional ignored parameters.
 - **Variant level**: `tag = ...` (`u8` integer literal; `rename = "..."` and `dumb` accepted and
-  ignored).
+  ignored). Tuple and struct variants must have `1..=255` non-skipped fields; use unit variants for
+  payload-less union tags.
 - **Field level**: `skip` (omits the field on encode and initializes via `Default::default()` on
-  decode; `rename = "..."` on named fields and `dumb = ...` accepted and ignored).
+  decode; `rename = "..."` on named fields and `dumb = ...` accepted and ignored). `Ord`/`Eq` on
+  `BTreeSet` elements and `BTreeMap` keys must not depend on `skip` fields.
 
 ## Contributing
 

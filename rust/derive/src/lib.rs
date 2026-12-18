@@ -30,7 +30,8 @@
     non_snake_case,
     unused_mut,
     unused_imports,
-    dead_code
+    dead_code,
+    missing_docs
 )]
 
 //! Derivation macros for strict binary encoding. To learn more about strict encoding
@@ -47,14 +48,26 @@
 //! Behavior of the derivation macros can be customized with `#[strict_type(...)]` (shared with
 //! `strict_types` derive macros so a single attribute works across all four traits) or
 //! `#[strict_encoding(...)]`:
-//! - **Container level**: `crate` / `crate = ...`, `tags = repr | order | custom` (required for
-//!   enums). Type-system parameters `lib = ...`, `rename = "..."`, `dumb = ...`, `into_u8`, and
-//!   `try_from_u8` are accepted as optional ignored parameters for seamless coexistence with
-//!   `#[derive(StrictDumb, StrictType)]`.
+//! - **Container level**:
+//!   - `crate` / `crate = ...`: specifies the path to the `strict_encoding` crate.
+//!     `#[strict_encoding(crate = ...)]` takes precedence over `#[strict_type(crate = ...)]`
+//!     (falling back to `strict_encoding` when omitted). When co-deriving `StrictType`/`StrictDumb`
+//!     with a custom `#[strict_type(crate = my_strict_types)]` that does not re-export
+//!     `strict_encoding` root traits, add `#[strict_encoding(crate = strict_encoding)]`.
+//!   - `tags = repr | order | custom`: required on enums (rejected on structs).
+//!   - `rename = "..."`: overrides the deterministic type name reported in
+//!     `DecodeError::EnumTagNotKnown` and `DecodeError::UnionTagNotKnown`
+//!     (`#[strict_encoding(rename = "...")]` takes precedence over `#[strict_type(rename =
+//!     "...")]`, defaulting to the bare Rust identifier).
+//!   - `lib = ...`, `dumb = ...`, `into_u8`, and `try_from_u8`: accepted as optional ignored
+//!     parameters for seamless coexistence with `#[derive(StrictDumb, StrictType)]`.
 //! - **Variant level**: `tag = ...` (`u8` integer literal). `rename = "..."` and `dumb` are
-//!   accepted and ignored.
+//!   accepted and ignored. Tuple and struct enum variants must contain `1..=255` non-skipped
+//!   fields; use unit variants (`Variant`) for payload-less tags.
 //! - **Field level**: `skip` (omits field during encoding and initializes with `Default::default()`
 //!   during decoding). `rename = "..."` (named fields) and `dumb = ...` are accepted and ignored.
+//!   **Important:** `Ord` and `Eq` implementations on `BTreeSet` elements and `BTreeMap` keys must
+//!   not depend on `skip` fields, since skipped fields reset to `Default::default()` upon decoding.
 
 #[macro_use]
 extern crate quote;
@@ -258,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn reject_all_skipped_enum_variant() {
+    fn reject_all_skipped_and_empty_enum_variants() {
         let input: DeriveInput = parse_quote! {
             #[strict_type(lib = "TestLib", tags = order)]
             enum BadTupleVariant {
@@ -278,6 +291,26 @@ mod tests {
             }
         };
         let engine = StrictDerive::try_from(input).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("non-skipped field"));
+
+        let empty_tuple_var: DeriveInput = parse_quote! {
+            #[strict_type(tags = order)]
+            enum BadEmptyTuple {
+                Empty(),
+            }
+        };
+        let engine = StrictDerive::try_from(empty_tuple_var).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("non-skipped field"));
+
+        let empty_named_var: DeriveInput = parse_quote! {
+            #[strict_type(tags = order)]
+            enum BadEmptyNamed {
+                Empty {},
+            }
+        };
+        let engine = StrictDerive::try_from(empty_named_var).unwrap();
         assert!(engine.derive_encode().unwrap_err().to_string().contains("non-skipped field"));
         assert!(engine.derive_decode().unwrap_err().to_string().contains("non-skipped field"));
     }
@@ -455,8 +488,22 @@ mod tests {
         };
         let engine = StrictDerive::try_from(enum_256).unwrap();
         let encoded_ts = engine.derive_encode().unwrap().to_string();
-        assert!(encoded_ts.contains("const _ : ()"));
-        assert!(engine.derive_decode().is_ok());
+        assert!(!encoded_ts.contains("const _ : ()"));
+        let decoded_ts = engine.derive_decode().unwrap().to_string();
+        assert!(!decoded_ts.contains("const _ : ()"));
+
+        // Primitive enums still emit compile-time discriminant checks
+        let prim_enum: DeriveInput = parse_quote! {
+            #[strict_type(tags = repr)]
+            #[repr(u8)]
+            enum PrimCheck {
+                A = 0,
+                B = 1,
+            }
+        };
+        let prim_engine = StrictDerive::try_from(prim_enum).unwrap();
+        assert!(prim_engine.derive_encode().unwrap().to_string().contains("const _ : ()"));
+        assert!(prim_engine.derive_decode().unwrap().to_string().contains("const _ : ()"));
     }
 
     #[test]
@@ -466,6 +513,12 @@ mod tests {
             struct Unsupported(u8);
         };
         assert!(StrictDerive::try_from(removed_with).is_err());
+
+        let tags_on_struct: DeriveInput = parse_quote! {
+            #[strict_type(tags = order)]
+            struct TagsOnStruct(u8);
+        };
+        assert!(StrictDerive::try_from(tags_on_struct).is_err());
 
         let tuple_field_rename: DeriveInput = parse_quote! {
             struct BadTupleRename(#[strict_type(rename = "bad")] u8);

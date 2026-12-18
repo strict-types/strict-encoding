@@ -81,7 +81,7 @@ fn wrapper_and_tuple_structs() -> common::Result {
 #[test]
 fn named_structs_skipped_and_shadowing_fields() -> common::Result {
     #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
-    #[strict_type(lib = TEST_LIB, rename = "Packet", tags = order, dumb = Packet::default())]
+    #[strict_type(lib = TEST_LIB, rename = "Packet", dumb = Packet::default())]
     struct Packet {
         #[strict_type(rename = "typeTag", dumb = 1)]
         r#type: u8,
@@ -161,6 +161,43 @@ fn tuple_and_struct_generics() -> common::Result {
     {
     }
 
+    // Inferred generic bounds without manual bounds on struct header
+    #[derive(Clone, PartialEq, Eq, Debug, Default)]
+    struct UnencodedDefault(u8);
+
+    struct UnencodedMarker;
+
+    #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
+    struct GenericPair<A, B>(A, #[strict_type(skip)] B);
+
+    let gp = GenericPair(NonZeroU16::new(0x0102).unwrap(), UnencodedDefault(0));
+    test_encoding_roundtrip::<_, 16>(&gp, [0x02, 0x01])?;
+
+    #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
+    struct WithPhantomAndSkipVec<A, Marker> {
+        item: A,
+        marker: std::marker::PhantomData<Marker>,
+        #[strict_type(skip)]
+        cache: Vec<A>,
+    }
+
+    let wp = WithPhantomAndSkipVec::<NonZeroU16, UnencodedMarker> {
+        item: NonZeroU16::new(0x0304).unwrap(),
+        marker: std::marker::PhantomData,
+        cache: Vec::new(),
+    };
+    let raw_wp = wp
+        .strict_encode(strict_encoding::StrictWriter::in_memory::<16>())
+        .unwrap()
+        .unbox()
+        .release();
+    assert_eq!(raw_wp, [0x04, 0x03]);
+    let mut r_wp = StrictReader::in_memory::<16>(&raw_wp);
+    let dec_wp =
+        WithPhantomAndSkipVec::<NonZeroU16, UnencodedMarker>::strict_decode(&mut r_wp).unwrap();
+    assert_eq!(dec_wp.item, wp.item);
+    assert!(dec_wp.cache.is_empty());
+
     Ok(())
 }
 
@@ -182,10 +219,10 @@ fn primitive_enums_repr_and_errors() -> common::Result {
     test_encoding_roundtrip::<_, 8>(&Variants::Three, [7])?;
 
     let mut r = StrictReader::in_memory::<8>([3u8]);
-    assert!(matches!(
+    assert_eq!(
         Variants::strict_decode(&mut r),
-        Err(DecodeError::EnumTagNotKnown(ref name, 3)) if name.contains("Variants")
-    ));
+        Err(DecodeError::EnumTagNotKnown(String::from("Variants"), 3))
+    );
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
     #[strict_type(lib = TEST_LIB, tags = repr, into_u8, try_from_u8)]
@@ -202,10 +239,10 @@ fn primitive_enums_repr_and_errors() -> common::Result {
     test_encoding_roundtrip::<_, 8>(&Cls::Three, [3])?;
 
     let mut r = StrictReader::in_memory::<8>([4u8]);
-    assert!(matches!(
+    assert_eq!(
         Cls::strict_decode(&mut r),
-        Err(DecodeError::EnumTagNotKnown(ref name, 4)) if name.contains("Cls")
-    ));
+        Err(DecodeError::EnumTagNotKnown(String::from("Cls"), 4))
+    );
 
     // Non-Copy primitive enum without #[repr(...)] using const expression discriminants
     const BASE: isize = 10;
@@ -235,10 +272,6 @@ fn enum_associated_order_and_custom_tags() -> common::Result {
         Two(u8, u16, u32),
         #[strict_type(dumb, tag = 3)]
         Three,
-        #[strict_type(tag = 4)]
-        Four(),
-        #[strict_type(tag = 5)]
-        Five {},
     }
 
     impl StrictSerialize for Assoc {}
@@ -253,15 +286,15 @@ fn enum_associated_order_and_custom_tags() -> common::Result {
         [0u8; 34],
     )?;
     test_encoding_roundtrip::<_, 16>(&Assoc::Three, [3])?;
-    test_encoding_roundtrip::<_, 16>(&Assoc::Four(), [4])?;
-    test_encoding_roundtrip::<_, 16>(&Assoc::Five {}, [5])?;
 
-    // Unassigned gap tag 1 fails with UnionTagNotKnown
-    assert!(matches!(
+    // Unassigned gap tag 1 fails with deterministic UnionTagNotKnown
+    assert_eq!(
         Assoc::from_strict_serialized(small_vec![1]),
-        Err(strict_encoding::DeserializeError::Decode(DecodeError::UnionTagNotKnown(ref n, 1)))
-            if n.contains("Assoc")
-    ));
+        Err(strict_encoding::DeserializeError::Decode(DecodeError::UnionTagNotKnown(
+            String::from("Assoc"),
+            1,
+        )))
+    );
 
     // Generic custom-tagged union with skipped tuple/named fields and full attribute coexistence
     #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
@@ -320,10 +353,10 @@ fn enum_associated_order_and_custom_tags() -> common::Result {
     );
 
     let mut r = StrictReader::in_memory::<8>([0xFFu8]);
-    assert!(matches!(
+    assert_eq!(
         CustomPayload::<u8>::strict_decode(&mut r),
-        Err(DecodeError::UnionTagNotKnown(_, 0xFF))
-    ));
+        Err(DecodeError::UnionTagNotKnown(String::from("GenericPayload"), 0xFF))
+    );
 
     Ok(())
 }

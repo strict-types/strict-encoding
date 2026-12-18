@@ -1,0 +1,10 @@
+/home/prime/Repositories/strict-encoding/fuzz/target/debug/build/confined_io/7a7a764f5d115eae/out/confined_io-7a7a764f5d115eae.d: /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/lib.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/aliases.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/error.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/reader.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/stream.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/writer.rs
+
+/home/prime/Repositories/strict-encoding/fuzz/target/debug/build/confined_io/7a7a764f5d115eae/out/libconfined_io-7a7a764f5d115eae.rmeta: /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/lib.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/aliases.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/error.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/reader.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/stream.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/writer.rs
+
+/home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/lib.rs:
+/home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/aliases.rs:
+/home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/error.rs:
+/home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/reader.rs:
+/home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/stream.rs:
+/home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/confined_io-0.5.0-beta.5/src/writer.rs:

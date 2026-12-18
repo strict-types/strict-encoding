@@ -28,11 +28,39 @@
     non_snake_case,
     unused_mut,
     unused_imports,
-    //dead_code,
-    //missing_docs
+    dead_code,
+    missing_docs
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]
+
+//! Deterministic, confined binary serialization ("strict encoding") for consensus-critical and
+//! client-side-validated data structures.
+//!
+//! Strict encoding guarantees a canonical binary wire representation with compile-time collection
+//! and stream byte-size bounds (`Confined`, [`StrictWriter`], [`StrictReader`]), `#![no_std]` +
+//! `alloc` support, and zero `unsafe` code.
+//!
+//! # Core traits
+//!
+//! - [`WriteRaw`] and [`ReadRaw`]: low-level byte and length-prefix primitives over confined
+//!   writers and readers.
+//! - [`StrictEncode`] and [`StrictDecode`]: canonical binary encoding and decoding for primitives,
+//!   fixed-size `[T; LEN]` arrays (`1 <= LEN <= 65535`), tuples, `Option<T>`,
+//!   [`Confined`](amplify::confined::Confined) collections/strings, [`ConfinedAscii`]
+//!   restricted-charset strings, and user-defined types (via `#[derive(StrictEncode,
+//!   StrictDecode)]` when the `derive` feature is enabled).
+//! - [`StrictSerialize`] and [`StrictDeserialize`]: whole-object serialization and deserialization
+//!   with trailing-byte detection ([`DeserializeError::DataNotEntirelyConsumed`]) and atomic file
+//!   persistence (`std` feature).
+//!
+//! ```compile_fail
+//! use strict_encoding::{StrictDecode, StrictReader};
+//!
+//! // Zero-length fixed arrays `[T; 0]` are rejected at compile time.
+//! let mut reader = StrictReader::in_memory::<8>([]);
+//! let _: [u8; 0] = <[u8; 0]>::strict_decode(&mut reader).unwrap();
+//! ```
 
 extern crate alloc;
 extern crate core;
@@ -51,8 +79,17 @@ mod writer;
 #[cfg(test)]
 pub(crate) mod test;
 
-pub use amplify::confined::{rstr, CharsetError, InvalidRString, RString, RestrictedCharSet};
-pub use amplify::io::IoError;
+pub use amplify::ascii::{
+    AsciiChar, AsciiCharset, AsciiError, AsciiStr, AsciiString, FromAsciiError, InvalidAsciiChar,
+};
+pub use amplify::astr;
+pub use amplify::confined::{ConfinedAscii, ConfinedAsciiError};
+#[cfg(feature = "std")]
+pub use amplify::io::StdIo;
+pub use amplify::io::{
+    ConfinedIoError, ConfinedReader, ConfinedWriter, Cursor, ErrorKind, IoError, NullIo,
+    ReadCounter, WriteCounter,
+};
 pub use embedded::DecodeRawLe;
 pub use error::{DecodeError, DeserializeError, SerializeError};
 pub use reader::StrictReader;

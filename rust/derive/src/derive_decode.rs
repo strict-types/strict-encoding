@@ -77,13 +77,14 @@ impl StrictDerive {
         self.reject_unsupported("StrictDecode")?;
 
         let crate_name = &self.conf.strict_crate;
+        let type_name = &self.conf.type_name;
 
         let body = match &self.inner {
             DataInner::Struct(ParsedFields::Unit) => {
                 return Err(Error::new(
                     Span::call_site(),
-                    "StrictDecode must not be derived on a unit types. Use just a unit type \
-                     instead when encoding parent structure.",
+                    "StrictDecode must not be derived on unit types. Use just a unit type instead \
+                     when encoding parent structure.",
                 ));
             }
             DataInner::Struct(ref parsed @ ParsedFields::Named(ref fields)) => {
@@ -127,38 +128,23 @@ impl StrictDerive {
                             match tag {
                                 #( x if x == (Self::#var_name as u8) => ::core::result::Result::Ok(Self::#var_name), )*
                                 wrong => ::core::result::Result::Err(#crate_name::DecodeError::EnumTagNotKnown(
-                                    ::core::convert::From::from(::core::any::type_name::<Self>()),
+                                    ::core::convert::From::from(#type_name),
                                     wrong,
                                 )),
                             }
                         }
                     }
                 }
-                ResolvedEnum::Associated {
-                    variants,
-                    const_check,
-                } => {
+                ResolvedEnum::Associated { variants } => {
                     let mut arms = Vec::with_capacity(variants.len());
                     for (var, tag) in variants {
                         let var_name = &var.name;
-                        let empty_ctor = match &var.fields {
-                            ParsedFields::Unit => Some(quote! { Self::#var_name }),
-                            ParsedFields::Unnamed(fields) if fields.is_empty() => {
-                                Some(quote! { Self::#var_name() })
-                            }
-                            ParsedFields::Named(fields) if fields.is_empty() => {
-                                Some(quote! { Self::#var_name {} })
-                            }
-                            _ => None,
-                        };
-                        if let Some(ctor) = empty_ctor {
-                            arms.push(quote! {
-                                #tag => ::core::result::Result::Ok(#ctor),
-                            });
-                            continue;
-                        }
                         let arm = match &var.fields {
-                            ParsedFields::Unit => unreachable!(),
+                            ParsedFields::Unit => {
+                                quote! {
+                                    #tag => ::core::result::Result::Ok(Self::#var_name),
+                                }
+                            }
                             ParsedFields::Unnamed(fields) => {
                                 let inner = derive_tuple_fields(
                                     fields,
@@ -189,13 +175,12 @@ impl StrictDerive {
                         fn strict_decode(
                             reader: &mut impl #crate_name::ReadRaw,
                         ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
-                            #const_check
                             let tag = <u8 as #crate_name::StrictDecode>::strict_decode(reader)?;
                             match tag {
                                 #( #arms )*
                                 #[allow(unreachable_patterns)]
                                 wrong => ::core::result::Result::Err(#crate_name::DecodeError::UnionTagNotKnown(
-                                    ::core::convert::From::from(::core::any::type_name::<Self>()),
+                                    ::core::convert::From::from(#type_name),
                                     wrong,
                                 )),
                             }
@@ -206,6 +191,6 @@ impl StrictDerive {
             DataInner::Union | DataInner::Uninhabited => unreachable!(),
         };
 
-        Ok(self.impl_trait(quote!(StrictDecode), body))
+        Ok(self.impl_trait(quote!(StrictDecode), true, body))
     }
 }

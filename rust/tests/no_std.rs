@@ -14,11 +14,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::error::Error as CoreError;
 
-use amplify::confined::{self, AlphaNumLodash, Confined};
+use amplify::ascii::{AlphaNumUnderscore, AsciiError, InvalidAsciiChar};
+use amplify::confined::{self, Confined, ConfinedAscii, ConfinedAsciiError};
 use amplify::num::u256;
 use strict_encoding::{
-    CharsetError, DecodeError, DeserializeError, InvalidRString, IoError, RString, SerializeError,
-    StrictDecode, StrictEncode, StrictReader, StrictWriter,
+    ConfinedIoError, DecodeError, DeserializeError, IoError, SerializeError, StrictDecode,
+    StrictEncode, StrictReader, StrictWriter,
 };
 
 fn assert_core_error<E: CoreError>() {}
@@ -29,15 +30,16 @@ fn errors_implement_core_error() {
     assert_core_error::<DecodeError>();
     assert_core_error::<SerializeError>();
     assert_core_error::<DeserializeError>();
-    assert_core_error::<CharsetError>();
-    assert_core_error::<InvalidRString>();
+    assert_core_error::<AsciiError>();
+    assert_core_error::<InvalidAsciiChar>();
+    assert_core_error::<ConfinedAsciiError>();
 }
 
 #[test]
 fn no_std_core_rstring_confined_and_limits() {
-    type Label = RString<AlphaNumLodash, AlphaNumLodash, 1, 16>;
+    type Label = ConfinedAscii<1, 16, AlphaNumUnderscore>;
 
-    let label = Label::from("node_01");
+    let label = Label::try_from_str("node_01").unwrap();
     let writer = StrictWriter::in_memory::<32>();
     let raw_label = label.strict_encode(writer).unwrap().unbox().release();
     assert_eq!(raw_label, b"\x07node_01");
@@ -45,9 +47,21 @@ fn no_std_core_rstring_confined_and_limits() {
     assert_eq!(Label::strict_decode(&mut reader).unwrap(), label);
     assert!(reader.into_cursor().is_eof());
 
-    assert!(matches!("bad-hyphen".parse::<Label>(), Err(InvalidRString::InvalidChar(_, '-', 3))));
+    assert!(matches!(
+        "bad-hyphen".parse::<Label>(),
+        Err(ConfinedAsciiError::Ascii(AsciiError {
+            pos: 3,
+            cause: InvalidAsciiChar::Disallowed { .. }
+        }))
+    ));
     let mut bad_r = StrictReader::in_memory::<32>([3u8, b'a', b'-', b'b']);
-    assert!(matches!(Label::strict_decode(&mut bad_r), Err(DecodeError::DataIntegrityError(_))));
+    assert!(matches!(
+        Label::strict_decode(&mut bad_r),
+        Err(DecodeError::Ascii(AsciiError {
+            pos: 1,
+            cause: InvalidAsciiChar::Disallowed { .. }
+        }))
+    ));
     let mut empty_r = StrictReader::in_memory::<32>([0u8]);
     assert_eq!(
         Label::strict_decode(&mut empty_r),
@@ -80,13 +94,13 @@ fn no_std_core_rstring_confined_and_limits() {
 
     let sink_oversize = tuple.strict_encode(StrictWriter::sink::<4>()).unwrap_err();
     assert!(matches!(
-        amplify::io::ConfinedIoError::from_amplify_error(&sink_oversize),
-        Some(amplify::io::ConfinedIoError::Oversize { max: 4, .. })
+        ConfinedIoError::from_amplify_error(&sink_oversize),
+        Some(ConfinedIoError::Oversize { max: 4, .. })
     ));
     let counter_oversize = tuple.strict_encode(StrictWriter::counter::<4>()).unwrap_err();
     assert!(matches!(
-        amplify::io::ConfinedIoError::from_amplify_error(&counter_oversize),
-        Some(amplify::io::ConfinedIoError::Oversize { max: 4, .. })
+        ConfinedIoError::from_amplify_error(&counter_oversize),
+        Some(ConfinedIoError::Oversize { max: 4, .. })
     ));
 
     type VecU16 = Confined<Vec<u16>, 0, 8>;
@@ -104,13 +118,10 @@ fn no_std_core_rstring_confined_and_limits() {
     // StrictReader confinement limits and ReadCounter
     let mut small_r = StrictReader::in_memory::<4>(&encoded);
     let read_err = <(Confined<Vec<u16>, 0, 8>,)>::strict_decode(&mut small_r).unwrap_err();
-    match read_err {
-        DecodeError::Io(err) => assert!(matches!(
-            amplify::io::ConfinedIoError::from_amplify_error(&err),
-            Some(amplify::io::ConfinedIoError::Oversize { max: 4, .. })
-        )),
-        other => panic!("expected DecodeError::Io(Oversize), got {other:?}"),
-    }
+    assert!(matches!(
+        read_err,
+        DecodeError::Confinement(confined::Error::Oversize { max_len: 4, .. })
+    ));
 
     let mut counter_reader = StrictReader::counter::<256>();
     let _ = u256::strict_decode(&mut counter_reader).unwrap();
@@ -125,12 +136,13 @@ mod derived {
     use alloc::vec;
     use alloc::vec::Vec;
 
-    use amplify::confined::{AlphaCaps, AlphaNumLodash, Confined};
+    use amplify::ascii::{AlphaNumUnderscore, AlphaUpper};
+    use amplify::confined::{self, Confined, ConfinedAscii};
     use amplify::num::{i256, u1, u24, u256};
     use amplify::Bytes32;
     use strict_encoding::{
-        DecodeError, DeserializeError, RString, SerializeError, StrictDecode, StrictDeserialize,
-        StrictEncode, StrictReader, StrictSerialize, StrictWriter,
+        ConfinedIoError, DecodeError, DeserializeError, ErrorKind, SerializeError, StrictDecode,
+        StrictDeserialize, StrictEncode, StrictReader, StrictSerialize, StrictWriter,
     };
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -153,8 +165,8 @@ mod derived {
         Tuple(u24, #[strict_type(skip)] u16, u256),
         #[strict_type(tag = 0x30, dumb)]
         Named {
-            #[strict_type(dumb = RString::from("Default_Id"))]
-            r#type: RString<AlphaCaps, AlphaNumLodash, 1, 16>,
+            #[strict_type(dumb = ConfinedAscii::try_from_str("Default_Id").unwrap())]
+            r#type: ConfinedAscii<1, 16, AlphaUpper, AlphaNumUnderscore>,
             hash: Bytes32,
             #[strict_type(skip)]
             transient: Vec<u8>,
@@ -167,7 +179,7 @@ mod derived {
     struct NoStdPacket {
         mode: Mode,
         signed_big: i256,
-        label: RString<AlphaNumLodash, AlphaNumLodash, 1, 16>,
+        label: ConfinedAscii<1, 16, AlphaNumUnderscore>,
         items: Confined<Vec<u16>, 0, 8>,
         payload: Payload,
     }
@@ -206,10 +218,10 @@ mod derived {
         let named_packet = NoStdPacket {
             mode: Mode::Alpha,
             signed_big: i256::from(0i64),
-            label: RString::from("named_pkt"),
+            label: ConfinedAscii::try_from_str("named_pkt").unwrap(),
             items: Confined::new(),
             payload: Payload::Named {
-                r#type: RString::from("Asset_Type"),
+                r#type: ConfinedAscii::try_from_str("Asset_Type").unwrap(),
                 hash: Bytes32::from([0xABu8; 32]),
                 transient: vec![1, 2, 3],
             },
@@ -219,7 +231,7 @@ mod derived {
         assert_eq!(named_bytes.len(), named_len);
         let named_decoded = NoStdPacket::from_strict_serialized::<256>(named_bytes).unwrap();
         assert_eq!(named_decoded.payload, Payload::Named {
-            r#type: RString::from("Asset_Type"),
+            r#type: ConfinedAscii::try_from_str("Asset_Type").unwrap(),
             hash: Bytes32::from([0xABu8; 32]),
             transient: Vec::new(),
         });
@@ -227,7 +239,7 @@ mod derived {
         let packet = NoStdPacket {
             mode: Mode::Beta,
             signed_big: i256::from(-42i64),
-            label: RString::from("node_01"),
+            label: ConfinedAscii::try_from_str("node_01").unwrap(),
             items: Confined::try_from(vec![10u16, 20, 30]).unwrap(),
             payload: Payload::Tuple(u24::with(0x123456), 999, u256::from(0xdeadbeef_u64)),
         };
@@ -250,34 +262,30 @@ mod derived {
             Payload::Tuple(u24::with(0x123456), 0, u256::from(0xdeadbeef_u64))
         );
 
-        // Write limit enforcement
-        let too_small = packet.to_strict_serialized::<4>();
-        match too_small {
-            Err(SerializeError::Io(err)) => assert!(matches!(
-                amplify::io::ConfinedIoError::from_amplify_error(&err),
-                Some(amplify::io::ConfinedIoError::Oversize { max: 4, .. })
-            )),
-            other => panic!("expected SerializeError::Io(Oversize), got {other:?}"),
-        }
+        // Write and length limit enforcement unify under SerializeError::Confinement
+        assert!(matches!(
+            packet.to_strict_serialized::<4>(),
+            Err(SerializeError::Confinement(confined::Error::Oversize { max_len: 4, .. }))
+        ));
+        assert!(matches!(
+            packet.strict_serialized_len::<4>(),
+            Err(SerializeError::Confinement(confined::Error::Oversize { max_len: 4, .. }))
+        ));
 
-        // Read limit enforcement
+        // Read limit enforcement unifies under DecodeError::Confinement
         let mut limited_reader = StrictReader::in_memory::<4>(serialized.as_slice());
-        let read_err = NoStdPacket::strict_decode(&mut limited_reader);
-        match read_err {
-            Err(DecodeError::Io(err)) => assert!(matches!(
-                amplify::io::ConfinedIoError::from_amplify_error(&err),
-                Some(amplify::io::ConfinedIoError::Oversize { max: 4, .. })
-            )),
-            other => panic!("expected DecodeError::Io(Oversize), got {other:?}"),
-        }
+        assert!(matches!(
+            NoStdPacket::strict_decode(&mut limited_reader),
+            Err(DecodeError::Confinement(confined::Error::Oversize { max_len: 4, .. }))
+        ));
 
-        // Unexpected EOF enforcement
+        // Unexpected EOF enforcement still surfaces as DecodeError::Io
         let truncated = Confined::<Vec<u8>, 0, 256>::try_from(serialized[..3].to_vec()).unwrap();
         let eof_err = NoStdPacket::from_strict_serialized::<256>(truncated);
         match eof_err {
             Err(DeserializeError::Decode(DecodeError::Io(err))) => {
-                assert_eq!(err.kind(), amplify::io::ErrorKind::UnexpectedEof);
-                assert_eq!(amplify::io::ConfinedIoError::from_amplify_error(&err), None);
+                assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
+                assert_eq!(ConfinedIoError::from_amplify_error(&err), None);
             }
             other => panic!("expected UnexpectedEof, got {other:?}"),
         }
@@ -306,7 +314,7 @@ mod derived {
         let mut tiny_slice = [0u8; 2];
         let slice_writer = StrictWriter::stream::<64>(&mut tiny_slice[..]);
         let write_err = packet.strict_encode(slice_writer).unwrap_err();
-        assert_eq!(write_err.kind(), amplify::io::ErrorKind::WriteZero);
+        assert_eq!(write_err.kind(), ErrorKind::WriteZero);
     }
 
     #[cfg(feature = "std")]
@@ -318,7 +326,7 @@ mod derived {
         let packet = NoStdPacket {
             mode: Mode::Alpha,
             signed_big: i256::from(7i64),
-            label: RString::from("std_check"),
+            label: ConfinedAscii::try_from_str("std_check").unwrap(),
             items: Confined::try_from(vec![1u16, 2]).unwrap(),
             payload: Payload::Empty,
         };
@@ -331,13 +339,13 @@ mod derived {
         // Oversize limit rejects without over-reading past MAX from the inner reader
         let mut cursor = std::io::Cursor::new(&raw);
         let err = NoStdPacket::strict_deserialize::<4>(&mut cursor).unwrap_err();
-        match err {
-            DeserializeError::Decode(DecodeError::Io(io_err)) => assert!(matches!(
-                amplify::io::ConfinedIoError::from_amplify_error(&io_err),
-                Some(amplify::io::ConfinedIoError::Oversize { max: 4, .. })
-            )),
-            other => panic!("expected Oversize IoError, got {other:?}"),
-        }
+        assert!(matches!(
+            err,
+            DeserializeError::Decode(DecodeError::Confinement(confined::Error::Oversize {
+                max_len: 4,
+                ..
+            }))
+        ));
         assert!(cursor.position() <= 4);
 
         // Trailing bytes rejected with DataNotEntirelyConsumed

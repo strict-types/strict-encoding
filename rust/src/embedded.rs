@@ -23,20 +23,20 @@
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 use core::num::{NonZeroU128, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU8};
 
-use amplify::ascii::AsciiString;
+use amplify::ascii::{AsciiCharset, AsciiString};
 use amplify::confined::{self, Confined};
+use amplify::io::ConfinedIoError;
 use amplify::num::{
     i1024, i256, i512, u1, u1024, u2, u24, u256, u3, u4, u40, u48, u5, u512, u56, u6, u7,
 };
 use amplify::{Array, Wrapper};
 
-use crate::{
-    DecodeError, IoError, RString, ReadRaw, RestrictedCharSet, StrictDecode, StrictEncode, WriteRaw,
-};
+use crate::{DecodeError, IoError, ReadRaw, StrictDecode, StrictEncode, WriteRaw};
 
 #[inline]
 fn read_confined_len<const MIN_LEN: usize, const MAX_LEN: usize>(
@@ -63,7 +63,9 @@ fn write_bytes<W: WriteRaw, const MAX_LEN: usize>(
     Ok(writer)
 }
 
+/// Decodes a fixed-width integer directly from little-endian wire bytes.
 pub trait DecodeRawLe: Sized {
+    /// Reads and decodes `Self` in little-endian byte order from `reader`.
     fn decode_raw_le(reader: &mut (impl ReadRaw + ?Sized)) -> Result<Self, DecodeError>;
 }
 
@@ -127,6 +129,13 @@ impl StrictEncode for u8 {
         slice: &[Self],
         mut writer: W,
     ) -> Result<W, IoError> {
+        if slice.len() > MAX_LEN {
+            return Err(ConfinedIoError::Oversize {
+                count: slice.len(),
+                max: MAX_LEN,
+            }
+            .into());
+        }
         writer.write_raw::<MAX_LEN>(slice)?;
         Ok(writer)
     }
@@ -150,7 +159,12 @@ impl StrictDecode for u8 {
     fn strict_decode_array<const LEN: usize>(
         reader: &mut impl ReadRaw,
     ) -> Result<[Self; LEN], DecodeError> {
-        reader.read_raw_array::<LEN>().map_err(DecodeError::from)
+        if LEN <= 4096 {
+            reader.read_raw_array::<LEN>().map_err(DecodeError::from)
+        } else {
+            let vec = reader.read_raw::<LEN>(LEN)?;
+            Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()))
+        }
     }
 
     #[inline]
@@ -158,6 +172,13 @@ impl StrictDecode for u8 {
         reader: &mut impl ReadRaw,
         len: usize,
     ) -> Result<Vec<Self>, DecodeError> {
+        if len > MAX_LEN {
+            return Err(confined::Error::Oversize {
+                len,
+                max_len: MAX_LEN,
+            }
+            .into());
+        }
         reader.read_raw::<MAX_LEN>(len).map_err(DecodeError::from)
     }
 }
@@ -320,7 +341,10 @@ impl<T: StrictEncode, const LEN: usize> StrictEncode for [T; LEN] {
     #[inline]
     fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
         const {
-            assert!(LEN <= u16::MAX as usize, "strict array length must not exceed u16::MAX");
+            assert!(
+                LEN > 0 && LEN <= u16::MAX as usize,
+                "strict array length must be in 1..=u16::MAX"
+            );
         }
         T::strict_encode_slice::<W, LEN>(self, writer)
     }
@@ -330,7 +354,10 @@ impl<T: StrictDecode, const LEN: usize> StrictDecode for [T; LEN] {
     #[inline]
     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
         const {
-            assert!(LEN <= u16::MAX as usize, "strict array length must not exceed u16::MAX");
+            assert!(
+                LEN > 0 && LEN <= u16::MAX as usize,
+                "strict array length must be in 1..=u16::MAX"
+            );
         }
         T::strict_decode_array::<LEN>(reader)
     }
@@ -375,8 +402,8 @@ impl<const MIN_LEN: usize, const MAX_LEN: usize> StrictDecode
     }
 }
 
-impl<const MIN_LEN: usize, const MAX_LEN: usize> StrictEncode
-    for Confined<AsciiString, MIN_LEN, MAX_LEN>
+impl<C: AsciiCharset, Rest: AsciiCharset, const MIN_LEN: usize, const MAX_LEN: usize> StrictEncode
+    for Confined<AsciiString<C, Rest>, MIN_LEN, MAX_LEN>
 {
     #[inline]
     fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
@@ -384,35 +411,15 @@ impl<const MIN_LEN: usize, const MAX_LEN: usize> StrictEncode
     }
 }
 
-impl<const MIN_LEN: usize, const MAX_LEN: usize> StrictDecode
-    for Confined<AsciiString, MIN_LEN, MAX_LEN>
+impl<C: AsciiCharset, Rest: AsciiCharset, const MIN_LEN: usize, const MAX_LEN: usize> StrictDecode
+    for Confined<AsciiString<C, Rest>, MIN_LEN, MAX_LEN>
 {
     #[inline]
     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
         let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
         let bytes = reader.read_raw::<MAX_LEN>(len)?;
-        let s = AsciiString::from_ascii(bytes).map_err(|err| err.ascii_error())?;
+        let s = AsciiString::<C, Rest>::from_utf8(bytes).map_err(|err| err.ascii_error())?;
         Confined::try_from(s).map_err(DecodeError::from)
-    }
-}
-
-impl<C1: RestrictedCharSet, C: RestrictedCharSet, const MIN_LEN: usize, const MAX_LEN: usize>
-    StrictEncode for RString<C1, C, MIN_LEN, MAX_LEN>
-{
-    #[inline]
-    fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
-        write_bytes::<W, MAX_LEN>(writer, self.as_bytes())
-    }
-}
-
-impl<C1: RestrictedCharSet, C: RestrictedCharSet, const MIN_LEN: usize, const MAX_LEN: usize>
-    StrictDecode for RString<C1, C, MIN_LEN, MAX_LEN>
-{
-    #[inline]
-    fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
-        let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
-        let bytes = reader.read_raw::<MAX_LEN>(len)?;
-        RString::try_from(bytes).map_err(|e| DecodeError::DataIntegrityError(e.to_string()))
     }
 }
 
@@ -471,12 +478,14 @@ impl<T: StrictDecode + Ord, const MIN_LEN: usize, const MAX_LEN: usize> StrictDe
         let mut col = BTreeSet::<T>::new();
         for _ in 0..len {
             let item = StrictDecode::strict_decode(reader)?;
-            if matches!(col.last(), Some(last) if last > &item) {
-                return Err(DecodeError::BrokenSetOrder);
+            if let Some(last) = col.last() {
+                match last.cmp(&item) {
+                    Ordering::Greater => return Err(DecodeError::BrokenSetOrder),
+                    Ordering::Equal => return Err(DecodeError::RepeatedSetValue),
+                    Ordering::Less => {}
+                }
             }
-            if !col.insert(item) {
-                return Err(DecodeError::RepeatedSetValue);
-            }
+            col.insert(item);
         }
         Confined::try_from(col).map_err(DecodeError::from)
     }
@@ -501,16 +510,18 @@ impl<K: StrictDecode + Ord, V: StrictDecode, const MIN_LEN: usize, const MAX_LEN
 {
     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
         let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
-        let mut col = BTreeMap::new();
+        let mut col = BTreeMap::<K, V>::new();
         for _ in 0..len {
             let key = StrictDecode::strict_decode(reader)?;
+            if let Some((last, _)) = col.last_key_value() {
+                match last.cmp(&key) {
+                    Ordering::Greater => return Err(DecodeError::BrokenMapOrder),
+                    Ordering::Equal => return Err(DecodeError::RepeatedMapValue),
+                    Ordering::Less => {}
+                }
+            }
             let val = StrictDecode::strict_decode(reader)?;
-            if matches!(col.last_key_value(), Some((last, _)) if last > &key) {
-                return Err(DecodeError::BrokenMapOrder);
-            }
-            if col.insert(key, val).is_some() {
-                return Err(DecodeError::RepeatedMapValue);
-            }
+            col.insert(key, val);
         }
         Confined::try_from(col).map_err(DecodeError::from)
     }

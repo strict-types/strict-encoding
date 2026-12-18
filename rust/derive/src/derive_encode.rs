@@ -36,8 +36,8 @@ impl StrictDerive {
             DataInner::Struct(ParsedFields::Unit) => {
                 return Err(Error::new(
                     Span::call_site(),
-                    "StrictEncode must not be derived on a unit types. Use just a unit type \
-                     instead when encoding parent structure.",
+                    "StrictEncode must not be derived on unit types. Use just a unit type instead \
+                     when encoding parent structure.",
                 ));
             }
             DataInner::Struct(ref parsed @ ParsedFields::Named(ref fields)) => {
@@ -92,31 +92,16 @@ impl StrictDerive {
                         }
                     }
                 }
-                ResolvedEnum::Associated {
-                    variants,
-                    const_check,
-                } => {
+                ResolvedEnum::Associated { variants } => {
                     let mut arms = Vec::with_capacity(variants.len());
                     for (var, tag) in variants {
                         let var_name = &var.name;
-                        let empty_pat = match &var.fields {
-                            ParsedFields::Unit => Some(quote! { Self::#var_name }),
-                            ParsedFields::Unnamed(fields) if fields.is_empty() => {
-                                Some(quote! { Self::#var_name() })
-                            }
-                            ParsedFields::Named(fields) if fields.is_empty() => {
-                                Some(quote! { Self::#var_name {} })
-                            }
-                            _ => None,
-                        };
-                        if let Some(pat) = empty_pat {
-                            arms.push(quote! {
-                                #pat => <u8 as #crate_name::StrictEncode>::strict_encode(&#tag, writer),
-                            });
-                            continue;
-                        }
                         match &var.fields {
-                            ParsedFields::Unit => unreachable!(),
+                            ParsedFields::Unit => {
+                                arms.push(quote! {
+                                    Self::#var_name => <u8 as #crate_name::StrictEncode>::strict_encode(&#tag, writer),
+                                });
+                            }
                             ParsedFields::Unnamed(fields) => {
                                 let mut field_pat = Vec::with_capacity(fields.len());
                                 let mut field_idx = Vec::with_capacity(fields.len());
@@ -174,7 +159,6 @@ impl StrictDerive {
                             &self,
                             writer: W,
                         ) -> ::core::result::Result<W, #crate_name::IoError> {
-                            #const_check
                             match self {
                                 #( #arms )*
                             }
@@ -185,6 +169,6 @@ impl StrictDerive {
             DataInner::Union | DataInner::Uninhabited => unreachable!(),
         };
 
-        Ok(self.impl_trait(quote!(StrictEncode), body))
+        Ok(self.impl_trait(quote!(StrictEncode), false, body))
     }
 }

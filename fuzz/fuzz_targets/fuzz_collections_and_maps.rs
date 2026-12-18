@@ -1,0 +1,53 @@
+#![no_main]
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use amplify::confined::Confined;
+use libfuzzer_sys::fuzz_target;
+use strict_encoding::{
+    StrictDecode, StrictDeserialize, StrictEncode, StrictReader, StrictSerialize,
+};
+
+fn assert_canonical_collection<T>(data: &[u8])
+where T: StrictEncode + StrictDecode + Eq + core::fmt::Debug {
+    struct Wrap<T>(T);
+    impl<T: StrictEncode> StrictEncode for Wrap<T> {
+        fn strict_encode<W: strict_encoding::WriteRaw>(
+            &self,
+            writer: W,
+        ) -> Result<W, strict_encoding::IoError> {
+            self.0.strict_encode(writer)
+        }
+    }
+    impl<T: StrictDecode> StrictDecode for Wrap<T> {
+        fn strict_decode(
+            reader: &mut impl strict_encoding::ReadRaw,
+        ) -> Result<Self, strict_encoding::DecodeError> {
+            T::strict_decode(reader).map(Self)
+        }
+    }
+    impl<T: StrictEncode> StrictSerialize for Wrap<T> {}
+    impl<T: StrictDecode> StrictDeserialize for Wrap<T> {}
+
+    if let Ok(confined) = Confined::<Vec<u8>, 0, 4096>::try_from(data.to_vec()) {
+        if let Ok(decoded) = Wrap::<T>::from_strict_serialized::<4096>(confined) {
+            let reencoded = decoded.to_strict_serialized::<4096>().expect("canonical re-encode");
+            assert_eq!(reencoded.as_slice(), data);
+        }
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    assert_canonical_collection::<Confined<Vec<u16>, 0, 1024>>(data);
+    assert_canonical_collection::<Confined<VecDeque<u32>, 0, 512>>(data);
+    assert_canonical_collection::<Confined<BTreeSet<u16>, 0, 256>>(data);
+    assert_canonical_collection::<Confined<BTreeMap<u16, Confined<Vec<u8>, 0, 64>>, 0, 128>>(data);
+    assert_canonical_collection::<[Confined<Vec<u8>, 0, 32>; 4]>(data);
+
+    // Zero-wire-size elements in hostile collections must never spin or succeed when len > 0
+    let mut r = StrictReader::in_memory::<4096>(data);
+    if let Ok(units) = Confined::<Vec<()>, 0, { u32::MAX as usize }>::strict_decode(&mut r) {
+        assert!(units.is_empty());
+    }
+});

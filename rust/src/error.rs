@@ -22,17 +22,17 @@
 // the License.
 
 use alloc::string::{FromUtf8Error, String};
-use core::ops::Range;
 
+use amplify::ascii::AsciiError;
 use amplify::confined;
-use amplify::io::{IoError, UnfinishedIoError};
+use amplify::io::{ConfinedIoError, IoError, UnfinishedIoError};
 
+/// Errors occurring during strict binary decoding ([`crate::StrictDecode`]).
 #[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
 #[display(doc_comments)]
 pub enum DecodeError {
+    /// I/O error while reading from the underlying byte source.
     #[display(inner)]
-    #[from]
-    #[cfg_attr(feature = "std", from(std::io::Error))]
     Io(IoError),
 
     /// confinement requirements are not satisfied. Specifically, {0}
@@ -49,9 +49,9 @@ pub enum DecodeError {
     #[from]
     Utf8(FromUtf8Error),
 
-    /// string data are not in valid ASCII encoding.\nDetails: {0}
+    /// string data are not in valid ASCII or restricted charset encoding.\nDetails: {0}
     #[from]
-    Ascii(amplify::ascii::AsAsciiStrError),
+    Ascii(AsciiError),
 
     /// value occurs multiple times in a set
     RepeatedSetValue,
@@ -67,10 +67,6 @@ pub enum DecodeError {
     /// operation
     UnionTagNotKnown(String, u8),
 
-    /// decoding resulted in value `{2}` for type `{0}` that exceeds the
-    /// supported range {1:#?}
-    ValueOutOfRange(String, Range<u128>, u128),
-
     /// encoded values are not deterministically ordered within a set
     BrokenSetOrder,
 
@@ -81,12 +77,37 @@ pub enum DecodeError {
     DataIntegrityError(String),
 }
 
+impl From<IoError> for DecodeError {
+    fn from(err: IoError) -> Self {
+        match ConfinedIoError::from_amplify_error(&err) {
+            Some(ConfinedIoError::Oversize { count, max }) => {
+                Self::Confinement(confined::Error::Oversize {
+                    len: count,
+                    max_len: max,
+                })
+            }
+            Some(ConfinedIoError::Undersize { count, min }) => {
+                Self::Confinement(confined::Error::Undersize {
+                    len: count,
+                    min_len: min,
+                })
+            }
+            None => Self::Io(err),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl From<std::io::Error> for DecodeError {
+    fn from(err: std::io::Error) -> Self { Self::from(IoError::from(err)) }
+}
+
+/// Errors occurring during strict binary serialization ([`crate::StrictSerialize`]).
 #[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
 #[display(doc_comments)]
 pub enum SerializeError {
+    /// I/O error while writing to the underlying byte sink.
     #[display(inner)]
-    #[from]
-    #[cfg_attr(feature = "std", from(std::io::Error))]
     Io(IoError),
 
     /// confinement requirements are not satisfied. Specifically, {0}
@@ -94,13 +115,40 @@ pub enum SerializeError {
     Confinement(confined::Error),
 }
 
+impl From<IoError> for SerializeError {
+    fn from(err: IoError) -> Self {
+        match ConfinedIoError::from_amplify_error(&err) {
+            Some(ConfinedIoError::Oversize { count, max }) => {
+                Self::Confinement(confined::Error::Oversize {
+                    len: count,
+                    max_len: max,
+                })
+            }
+            Some(ConfinedIoError::Undersize { count, min }) => {
+                Self::Confinement(confined::Error::Undersize {
+                    len: count,
+                    min_len: min,
+                })
+            }
+            None => Self::Io(err),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl From<std::io::Error> for SerializeError {
+    fn from(err: std::io::Error) -> Self { Self::from(IoError::from(err)) }
+}
+
 impl<S> From<UnfinishedIoError<S>> for SerializeError {
     fn from(err: UnfinishedIoError<S>) -> Self { Self::Confinement(err.into()) }
 }
 
+/// Errors occurring during whole-object strict deserialization ([`crate::StrictDeserialize`]).
 #[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
 #[display(doc_comments)]
 pub enum DeserializeError {
+    /// Decoding failure while reading the value.
     #[display(inner)]
     #[from]
     #[from(IoError)]
