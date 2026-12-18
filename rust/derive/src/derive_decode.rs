@@ -21,173 +21,182 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use amplify_syn::{DeriveInner, EnumKind, Field, FieldKind, Fields, Items, NamedField, Variant};
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
-use syn::{Error, Result};
+use syn::{Error, Path, Result};
 
-use crate::params::{FieldAttr, StrictDerive, VariantAttr};
+use crate::params::{
+    BoundMode, DataInner, NamedFieldInfo, ParsedFields, ResolvedEnum, StrictDerive,
+    UnnamedFieldInfo,
+};
 
-struct DeriveDecode<'a>(&'a StrictDerive);
-
-impl StrictDerive {
-    pub fn derive_decode(&self) -> Result<TokenStream2> {
-        let res = self.data.derive(
-            &self.conf.strict_crate,
-            &ident!(StrictDecode),
-            &DeriveDecode(self),
-        )?;
-        Ok(res)
-    }
-}
-
+/// Generates field-by-field `StrictDecode` construction for a named struct or enum struct variant,
+/// initializing `#[strict_type(skip)]` fields via `Default::default()`.
 fn derive_struct_fields(
-    fields: &Items<NamedField>,
+    fields: &[NamedFieldInfo],
     self_name: TokenStream2,
-) -> Result<TokenStream2> {
+    crate_name: &Path,
+) -> TokenStream2 {
+    let mut decoded = Vec::with_capacity(fields.len());
     let mut skipped = Vec::new();
-    let mut field_name = Vec::with_capacity(fields.len());
-    let mut field_rename = Vec::with_capacity(fields.len());
     for named_field in fields {
-        let attr = FieldAttr::with(named_field.field.attr.clone(), FieldKind::Named)?;
-
-        let name = &named_field.name;
-        let rename = attr.field_name(name);
-
-        if attr.skip {
-            skipped.push(quote! { #name })
+        if named_field.attr.skip {
+            skipped.push(&named_field.name);
         } else {
-            field_name.push(quote! { #name });
-            field_rename.push(quote! { #rename });
+            decoded.push(&named_field.name);
         }
     }
-    Ok(quote! {
-        #( let #field_name = r.read_field(fname!(#field_rename))?; )*
-        Ok(#self_name {
-            #(#field_name,)*
-            #(#skipped: Default::default()),*
+    quote! {
+        ::core::result::Result::Ok(#self_name {
+            #( #decoded: #crate_name::StrictDecode::strict_decode(reader)?, )*
+            #( #skipped: ::core::default::Default::default(), )*
         })
-    })
+    }
 }
 
-fn derive_tuple_fields(fields: &Items<Field>, self_name: TokenStream2) -> Result<TokenStream2> {
+/// Generates positional `StrictDecode` bindings and construction for a tuple struct or enum tuple
+/// variant, initializing `#[strict_type(skip)]` fields via `Default::default()`.
+fn derive_tuple_fields(
+    fields: &[UnnamedFieldInfo],
+    self_name: TokenStream2,
+    crate_name: &Path,
+) -> TokenStream2 {
     let mut field_idx = Vec::with_capacity(fields.len());
     let mut field_vars = Vec::with_capacity(fields.len());
     for (index, field) in fields.iter().enumerate() {
-        let attr = FieldAttr::with(field.attr.clone(), FieldKind::Unnamed)?;
-        if attr.skip {
-            field_vars.push(quote! { Default::default() });
+        if field.attr.skip {
+            field_vars.push(quote! { ::core::default::Default::default() });
         } else {
-            let index = Ident::new(&format!("_{index}"), Span::call_site());
-            field_idx.push(quote! { #index });
-            field_vars.push(quote! { #index });
+            let bind = Ident::new(&format!("__field_{index}"), Span::call_site());
+            field_vars.push(quote! { #bind });
+            field_idx.push(bind);
         }
     }
-    Ok(quote! {
-        #( let #field_idx = r.read_field()?; )*
-        Ok(#self_name( #( #field_vars ),* ))
-    })
+    quote! {
+        #( let #field_idx = #crate_name::StrictDecode::strict_decode(reader)?; )*
+        ::core::result::Result::Ok(#self_name( #( #field_vars ),* ))
+    }
 }
 
-impl DeriveInner for DeriveDecode<'_> {
-    fn derive_unit_inner(&self) -> Result<TokenStream2> {
-        Err(Error::new(
-            Span::call_site(),
-            "StrictDecode must not be derived on a unit types. Use just a unit type instead when \
-             encoding parent structure.",
-        ))
-    }
+impl StrictDerive {
+    /// Generates the `StrictDecode` trait implementation token stream for the parsed target type.
+    pub fn derive_decode(&self) -> Result<TokenStream2> {
+        self.reject_unsupported("StrictDecode")?;
 
-    fn derive_struct_inner(&self, fields: &Items<NamedField>) -> Result<TokenStream2> {
-        let crate_name = &self.0.conf.strict_crate;
-        let inner = derive_struct_fields(fields, quote! { Self })?;
-        Ok(quote! {
-            fn strict_decode(reader: &mut impl #crate_name::TypedRead) -> Result<Self, #crate_name::DecodeError> {
-                use #crate_name::{TypedRead, ReadStruct, fname};
-                reader.read_struct(|r| {
-                    #inner
-                })
+        let crate_name = &self.conf.strict_crate;
+        let type_name = &self.conf.type_name;
+
+        let body = match &self.inner {
+            DataInner::Struct(ParsedFields::Unit) => {
+                return Err(Error::new(
+                    Span::call_site(),
+                    "StrictDecode must not be derived on unit types. Use just a unit type instead \
+                     when encoding parent structure.",
+                ));
             }
-        })
-    }
-
-    fn derive_tuple_inner(&self, fields: &Items<Field>) -> Result<TokenStream2> {
-        let crate_name = &self.0.conf.strict_crate;
-        let inner = derive_tuple_fields(fields, quote! { Self })?;
-        Ok(quote! {
-            fn strict_decode(reader: &mut impl #crate_name::TypedRead) -> Result<Self, #crate_name::DecodeError> {
-                use #crate_name::{TypedRead, ReadTuple};
-                reader.read_tuple(|r| {
-                    #inner
-                })
-            }
-        })
-    }
-
-    fn derive_enum_inner(&self, variants: &Items<Variant>) -> Result<TokenStream2> {
-        let crate_name = &self.0.conf.strict_crate;
-
-        let inner = if variants.enum_kind() == EnumKind::Primitive {
-            quote! {
-                reader.read_enum()
-            }
-        } else {
-            let mut read_variants = Vec::with_capacity(variants.len());
-            for var in variants {
-                let attr = VariantAttr::try_from(var.attr.clone())?;
-                let var_name = &var.name;
-                let name = attr.variant_name(var_name);
-                match &var.fields {
-                    Fields::Unit => {
-                        read_variants.push(quote! {
-                            #name => Ok(Self::#var_name),
-                        });
-                    }
-                    Fields::Unnamed(fields) if fields.is_empty() => {
-                        read_variants.push(quote! {
-                            #name => Ok(Self::#var_name()),
-                        });
-                    }
-                    Fields::Named(fields) if fields.is_empty() => {
-                        read_variants.push(quote! {
-                            #name => Ok(Self::#var_name {}),
-                        });
-                    }
-                    Fields::Unnamed(fields) => {
-                        let inner = derive_tuple_fields(fields, quote! { Self::#var_name })?;
-                        read_variants.push(quote! {
-                            #name => r.read_tuple(|r| {
-                                #inner
-                            }),
-                        });
-                    }
-                    Fields::Named(fields) => {
-                        let inner = derive_struct_fields(fields, quote! { Self::#var_name })?;
-                        read_variants.push(quote! {
-                            #name => r.read_struct(|r| {
-                                #inner
-                            }),
-                        });
+            DataInner::Struct(ref parsed @ ParsedFields::Named(ref fields)) => {
+                parsed.validate_field_count(self.conf.span, "struct")?;
+                let inner = derive_struct_fields(fields, quote! { Self }, crate_name);
+                quote! {
+                    fn strict_decode(
+                        reader: &mut impl #crate_name::ReadRaw,
+                    ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
+                        #inner
                     }
                 }
             }
-
-            quote! {
-                #[allow(unused_imports)]
-                use #crate_name::{ReadUnion, ReadTuple, ReadStruct, fname};
-                reader.read_union(|field_name, r| {
-                    match field_name.as_str() {
-                        #( #read_variants )*
-                        _ => unreachable!(),
+            DataInner::Struct(ref parsed @ ParsedFields::Unnamed(ref fields)) => {
+                parsed.validate_field_count(self.conf.span, "tuple struct")?;
+                let inner = derive_tuple_fields(fields, quote! { Self }, crate_name);
+                quote! {
+                    fn strict_decode(
+                        reader: &mut impl #crate_name::ReadRaw,
+                    ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
+                        #inner
                     }
-                })
+                }
             }
+            DataInner::Enum {
+                kind,
+                attr,
+                variants,
+            } => match self.resolve_enum(*kind, attr, variants)? {
+                ResolvedEnum::Primitive {
+                    variants,
+                    const_check,
+                } => {
+                    let var_name = variants.iter().map(|v| &v.name);
+                    quote! {
+                        fn strict_decode(
+                            reader: &mut impl #crate_name::ReadRaw,
+                        ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
+                            #const_check
+                            let tag = <u8 as #crate_name::StrictDecode>::strict_decode(reader)?;
+                            match tag {
+                                #( x if x == (Self::#var_name as u8) => ::core::result::Result::Ok(Self::#var_name), )*
+                                wrong => ::core::result::Result::Err(#crate_name::DecodeError::EnumTagNotKnown(
+                                    #type_name,
+                                    wrong,
+                                )),
+                            }
+                        }
+                    }
+                }
+                ResolvedEnum::Associated { variants } => {
+                    let mut arms = Vec::with_capacity(variants.len());
+                    for (var, tag) in variants {
+                        let var_name = &var.name;
+                        let arm = match &var.fields {
+                            ParsedFields::Unit => {
+                                quote! {
+                                    #tag => ::core::result::Result::Ok(Self::#var_name),
+                                }
+                            }
+                            ParsedFields::Unnamed(fields) => {
+                                let inner = derive_tuple_fields(
+                                    fields,
+                                    quote! { Self::#var_name },
+                                    crate_name,
+                                );
+                                quote! {
+                                    #tag => {
+                                        #inner
+                                    }
+                                }
+                            }
+                            ParsedFields::Named(fields) => {
+                                let inner = derive_struct_fields(
+                                    fields,
+                                    quote! { Self::#var_name },
+                                    crate_name,
+                                );
+                                quote! {
+                                    #tag => #inner,
+                                }
+                            }
+                        };
+                        arms.push(arm);
+                    }
+
+                    quote! {
+                        fn strict_decode(
+                            reader: &mut impl #crate_name::ReadRaw,
+                        ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
+                            let tag = <u8 as #crate_name::StrictDecode>::strict_decode(reader)?;
+                            match tag {
+                                #( #arms )*
+                                #[allow(unreachable_patterns)]
+                                wrong => ::core::result::Result::Err(#crate_name::DecodeError::UnionTagNotKnown(
+                                    #type_name,
+                                    wrong,
+                                )),
+                            }
+                        }
+                    }
+                }
+            },
+            DataInner::Union | DataInner::Uninhabited => unreachable!(),
         };
 
-        Ok(quote! {
-            fn strict_decode(reader: &mut impl #crate_name::TypedRead) -> Result<Self, #crate_name::DecodeError> {
-                use #crate_name::TypedRead;
-                #inner
-            }
-        })
+        Ok(self.impl_trait(quote!(StrictDecode), BoundMode::Decode, body))
     }
 }

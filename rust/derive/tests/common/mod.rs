@@ -26,7 +26,7 @@ use std::fmt::{Debug, Display, Formatter};
 use strict_encoding::{StrictDecode, StrictEncode};
 use strict_encoding_test::DataEncodingTestFailure;
 
-#[derive(Display)]
+#[derive(amplify::Display)]
 #[display(inner)]
 pub struct Error(pub Box<dyn std::error::Error>);
 

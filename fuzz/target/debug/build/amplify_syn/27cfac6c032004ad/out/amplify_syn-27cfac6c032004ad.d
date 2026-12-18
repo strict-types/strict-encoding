@@ -1,0 +1,10 @@
+/home/prime/Repositories/strict-encoding/fuzz/target/debug/build/amplify_syn/27cfac6c032004ad/out/amplify_syn-27cfac6c032004ad.d: /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/lib.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/arg.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/attr.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/req.rs
+
+/home/prime/Repositories/strict-encoding/fuzz/target/debug/build/amplify_syn/27cfac6c032004ad/out/libamplify_syn-27cfac6c032004ad.rlib: /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/lib.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/arg.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/attr.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/req.rs
+
+/home/prime/Repositories/strict-encoding/fuzz/target/debug/build/amplify_syn/27cfac6c032004ad/out/libamplify_syn-27cfac6c032004ad.rmeta: /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/lib.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/arg.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/attr.rs /home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/req.rs
+
+/home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/lib.rs:
+/home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/arg.rs:
+/home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/attr.rs:
+/home/prime/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/amplify_syn-3.0.0-beta.1/src/req.rs:

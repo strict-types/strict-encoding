@@ -21,276 +21,207 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use std::io;
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 
-use crate::{
-    DecodeError, FieldName, ReadRaw, ReadStruct, ReadTuple, ReadUnion, StrictDecode, StrictEnum,
-    StrictStruct, StrictSum, StrictTuple, StrictUnion, TypedRead, VariantName,
-};
+use amplify_io::traits::Read;
+#[cfg(feature = "std")]
+use amplify_io::StdIo;
+use amplify_io::{Cursor, IoError, ReadCounter, Repeat};
+use confined_io::{ConfinedIo, ConfinedIoError, ConfinedReader};
 
-// TODO: Move to amplify crate
-/// A simple way to count bytes read through [`io::Read`].
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Default, Debug)]
-pub struct ReadCounter {
-    /// Count of bytes which passed through this reader
-    pub count: usize,
-}
+#[cfg(feature = "alloc")]
+use crate::traits::alloc_and_read_vec;
+use crate::{DecodeError, ReadRaw};
 
-impl io::Read for ReadCounter {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let count = buf.len();
-        self.count += count;
-        Ok(count)
-    }
-}
-
-// TODO: Move to amplify crate
-#[derive(Clone, Debug)]
-pub struct ConfinedReader<R: io::Read> {
-    count: usize,
-    limit: usize,
-    reader: R,
-}
-
-impl<R: io::Read> From<R> for ConfinedReader<R> {
-    fn from(reader: R) -> Self {
-        Self {
-            count: 0,
-            limit: usize::MAX,
-            reader,
+impl<R: Read, const MIN: usize, const MAX: usize> ReadRaw for ConfinedReader<R, MIN, MAX> {
+    #[inline]
+    fn read_raw_buf<const MAX_LEN: usize>(&mut self, buf: &mut [u8]) -> Result<(), IoError> {
+        if buf.len() > MAX_LEN {
+            return Err(ConfinedIoError::Oversize {
+                count: buf.len(),
+                max: MAX_LEN,
+            }
+            .into());
         }
-    }
-}
-
-impl<R: io::Read> ConfinedReader<R> {
-    pub fn with(limit: usize, reader: R) -> Self {
-        Self {
-            count: 0,
-            limit,
-            reader,
-        }
+        self.read_exact(buf)
     }
 
-    pub fn count(&self) -> usize { self.count }
-
-    pub fn unconfine(self) -> R { self.reader }
-}
-
-impl<R: io::Read> io::Read for ConfinedReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let len = self.reader.read(buf)?;
-        match self.count.checked_add(len) {
-            None => return Err(io::ErrorKind::OutOfMemory.into()),
-            Some(len) if len > self.limit => return Err(io::ErrorKind::InvalidInput.into()),
-            Some(len) => self.count = len,
-        };
-        Ok(len)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct StreamReader<R: io::Read>(ConfinedReader<R>);
-
-impl<R: io::Read> StreamReader<R> {
-    pub fn new<const MAX: usize>(inner: R) -> Self { Self(ConfinedReader::with(MAX, inner)) }
-    pub fn unconfine(self) -> R { self.0.unconfine() }
-}
-
-impl<T: AsRef<[u8]>> StreamReader<io::Cursor<T>> {
-    pub fn cursor<const MAX: usize>(inner: T) -> Self {
-        Self(ConfinedReader::with(MAX, io::Cursor::new(inner)))
-    }
-}
-
-impl<R: io::Read> ReadRaw for StreamReader<R> {
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> io::Result<Vec<u8>> {
-        use io::Read;
-        let mut buf = vec![0u8; len];
-        self.0.read_exact(&mut buf)?;
-        Ok(buf)
-    }
-
-    fn read_raw_array<const LEN: usize>(&mut self) -> io::Result<[u8; LEN]> {
-        use io::Read;
+    #[inline]
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
         let mut buf = [0u8; LEN];
-        self.0.read_exact(&mut buf)?;
+        self.read_exact(&mut buf)?;
         Ok(buf)
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
+        if len > MAX_LEN {
+            return Err(ConfinedIoError::Oversize {
+                count: len,
+                max: MAX_LEN,
+            }
+            .into());
+        }
+        if len > self.remaining() {
+            return Err(ConfinedIoError::Oversize {
+                count: self.count().saturating_add(len),
+                max: MAX,
+            }
+            .into());
+        }
+        alloc_and_read_vec(len, |chunk| self.read_exact(chunk))
     }
 }
 
-impl<T: AsRef<[u8]>> StreamReader<io::Cursor<T>> {
-    pub fn in_memory<const MAX: usize>(data: T) -> Self { Self::new::<MAX>(io::Cursor::new(data)) }
-    pub fn into_cursor(self) -> io::Cursor<T> { self.0.unconfine() }
+impl<
+        S: Read,
+        const READ_MIN: usize,
+        const READ_MAX: usize,
+        const WRITE_MIN: usize,
+        const WRITE_MAX: usize,
+    > ReadRaw for ConfinedIo<S, READ_MIN, READ_MAX, WRITE_MIN, WRITE_MAX>
+{
+    #[inline]
+    fn read_raw_buf<const MAX_LEN: usize>(&mut self, buf: &mut [u8]) -> Result<(), IoError> {
+        if buf.len() > MAX_LEN {
+            return Err(ConfinedIoError::Oversize {
+                count: buf.len(),
+                max: MAX_LEN,
+            }
+            .into());
+        }
+        self.read_exact(buf)
+    }
+
+    #[inline]
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
+        let mut buf = [0u8; LEN];
+        self.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
+        if len > MAX_LEN {
+            return Err(ConfinedIoError::Oversize {
+                count: len,
+                max: MAX_LEN,
+            }
+            .into());
+        }
+        if len > self.read_remaining() {
+            return Err(ConfinedIoError::Oversize {
+                count: self.read_count().saturating_add(len),
+                max: READ_MAX,
+            }
+            .into());
+        }
+        alloc_and_read_vec(len, |chunk| self.read_exact(chunk))
+    }
 }
 
-impl StreamReader<ReadCounter> {
-    pub fn counter<const MAX: usize>() -> Self { Self::new::<MAX>(ReadCounter::default()) }
-}
-
+/// High-level wrapper around a [`ReadRaw`] byte source used during strict decoding.
 #[derive(Clone, Debug, From)]
 pub struct StrictReader<R: ReadRaw>(R);
 
-impl<T: AsRef<[u8]>> StrictReader<StreamReader<io::Cursor<T>>> {
-    pub fn in_memory<const MAX: usize>(data: T) -> Self {
-        Self(StreamReader::in_memory::<MAX>(data))
+impl<T: AsRef<[u8]>> StrictReader<ConfinedReader<Cursor<T>, 0, 0>> {
+    /// Creates an in-memory [`StrictReader`] over a contiguous byte buffer `data` wrapped in
+    /// [`Cursor`], confined to `0..=MAX` bytes.
+    #[inline]
+    pub fn in_memory<const MAX: usize>(data: T) -> StrictReader<ConfinedReader<Cursor<T>, 0, MAX>> {
+        StrictReader(ConfinedReader::cursor(data))
     }
-    pub fn into_cursor(self) -> io::Cursor<T> { self.0.into_cursor() }
 }
 
-impl StrictReader<StreamReader<ReadCounter>> {
-    pub fn counter<const MAX: usize>() -> Self { Self(StreamReader::counter::<MAX>()) }
+impl<T: AsRef<[u8]>, const MAX: usize> StrictReader<ConfinedReader<Cursor<T>, 0, MAX>> {
+    /// Consumes this in-memory [`StrictReader`] and returns the underlying [`Cursor`] (e.g., to
+    /// inspect [`Cursor::is_eof`] or [`Cursor::remaining_slice`]).
+    #[inline]
+    pub fn into_cursor(self) -> Cursor<T> { self.0.release() }
+}
+
+impl StrictReader<ConfinedReader<ReadCounter<Repeat>, 0, 0>> {
+    /// Creates a byte-counting [`StrictReader`] backed by an infinite stream of `0x00` bytes,
+    /// confined to `0..=MAX` bytes.
+    ///
+    /// # Warning
+    ///
+    /// Because this reader supplies `0x00` for every byte read:
+    /// - Decoding types that reject all-zero bytes — such as `NonZeroU*`, `Confined` collections or
+    ///   restricted ASCII strings with `MIN_LEN > 0`, or enums/unions without tag `0` — will
+    ///   **always fail** with a [`DecodeError`].
+    /// - Sum types (`Option<T>`, enums, unions) will only exercise and measure the `0`-tag branch.
+    #[inline]
+    pub fn counter<const MAX: usize>() -> StrictReader<ConfinedReader<ReadCounter<Repeat>, 0, MAX>>
+    {
+        StrictReader(ConfinedReader::zeros())
+    }
+}
+
+impl<R: Read> StrictReader<ConfinedReader<R, 0, 0>> {
+    /// Wraps an [`amplify_io::traits::Read`] stream in a [`StrictReader`] confined to `0..=MAX`
+    /// bytes.
+    #[inline]
+    pub fn stream<const MAX: usize>(reader: R) -> StrictReader<ConfinedReader<R, 0, MAX>> {
+        StrictReader(ConfinedReader::new(reader))
+    }
+}
+
+#[cfg(feature = "std")]
+impl<R: std::io::Read> StrictReader<ConfinedReader<StdIo<R>, 0, 0>> {
+    /// Wraps any [`std::io::Read`] stream in a [`StrictReader`] confined to `0..=MAX` bytes via
+    /// [`StdIo`].
+    #[inline]
+    pub fn std_stream<const MAX: usize>(
+        reader: R,
+    ) -> StrictReader<ConfinedReader<StdIo<R>, 0, MAX>> {
+        StrictReader(ConfinedReader::new(StdIo::new(reader)))
+    }
+}
+
+#[cfg(feature = "std")]
+impl StrictReader<ConfinedReader<std::io::Stdin, 0, 0>> {
+    /// Creates a [`StrictReader`] reading from standard input (`stdin`) confined to `0..=MAX`
+    /// bytes.
+    #[inline]
+    pub fn stdin<const MAX: usize>() -> StrictReader<ConfinedReader<std::io::Stdin, 0, MAX>> {
+        StrictReader(ConfinedReader::new(std::io::stdin()))
+    }
 }
 
 impl<R: ReadRaw> StrictReader<R> {
+    /// Wraps an arbitrary [`ReadRaw`] implementation in [`StrictReader`].
+    #[inline]
     pub fn with(reader: R) -> Self { Self(reader) }
 
+    /// Unwraps this [`StrictReader`], returning the inner [`ReadRaw`] source (for example, to
+    /// inspect byte counts via [`ConfinedReader::count`] or release the underlying stream).
+    #[inline]
     pub fn unbox(self) -> R { self.0 }
 }
 
-impl<R: ReadRaw> TypedRead for StrictReader<R> {
-    type TupleReader<'parent>
-        = TupleReader<'parent, R>
-    where Self: 'parent;
-    type StructReader<'parent>
-        = StructReader<'parent, R>
-    where Self: 'parent;
-    type UnionReader = Self;
-    type RawReader = R;
-
-    unsafe fn raw_reader(&mut self) -> &mut Self::RawReader { &mut self.0 }
-
-    fn read_union<T: StrictUnion>(
-        &mut self,
-        inner: impl FnOnce(VariantName, &mut Self::UnionReader) -> Result<T, DecodeError>,
-    ) -> Result<T, DecodeError> {
-        let name = T::strict_name().unwrap_or_else(|| tn!("__unnamed"));
-        let tag = u8::strict_decode(self)?;
-        let variant_name = T::variant_name_by_tag(tag)
-            .ok_or(DecodeError::UnionTagNotKnown(name.to_string(), tag))?;
-        inner(variant_name, self)
+impl<R: ReadRaw> ReadRaw for StrictReader<R> {
+    #[inline]
+    fn read_raw_buf<const MAX_LEN: usize>(&mut self, buf: &mut [u8]) -> Result<(), IoError> {
+        self.0.read_raw_buf::<MAX_LEN>(buf)
     }
 
-    fn read_enum<T: StrictEnum>(&mut self) -> Result<T, DecodeError>
-    where u8: From<T> {
-        let name = T::strict_name().unwrap_or_else(|| tn!("__unnamed"));
-        let tag = u8::strict_decode(self)?;
-        T::try_from(tag).map_err(|_| DecodeError::EnumTagNotKnown(name.to_string(), tag))
+    #[inline]
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
+        self.0.read_raw_array::<LEN>()
     }
 
-    fn read_tuple<'parent, 'me, T: StrictTuple>(
-        &'me mut self,
-        inner: impl FnOnce(&mut Self::TupleReader<'parent>) -> Result<T, DecodeError>,
-    ) -> Result<T, DecodeError>
-    where
-        Self: 'parent,
-        'me: 'parent,
-    {
-        let name = T::strict_name().unwrap_or_else(|| tn!("__unnamed"));
-        let mut reader = TupleReader {
-            read_fields: 0,
-            parent: self,
-        };
-        let res = inner(&mut reader)?;
-        assert_ne!(reader.read_fields, 0, "you forget to read fields for a tuple {}", name);
-        assert_eq!(
-            reader.read_fields,
-            T::FIELD_COUNT,
-            "the number of fields read for a tuple {} doesn't match type declaration",
-            name
-        );
-        Ok(res)
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
+        self.0.read_raw::<MAX_LEN>(len)
     }
 
-    fn read_struct<'parent, 'me, T: StrictStruct>(
-        &'me mut self,
-        inner: impl FnOnce(&mut Self::StructReader<'parent>) -> Result<T, DecodeError>,
-    ) -> Result<T, DecodeError>
-    where
-        Self: 'parent,
-        'me: 'parent,
-    {
-        let name = T::strict_name().unwrap_or_else(|| tn!("__unnamed"));
-        let mut reader = StructReader {
-            named_fields: empty!(),
-            parent: self,
-        };
-        let res = inner(&mut reader)?;
-        assert!(!reader.named_fields.is_empty(), "you forget to read fields for a tuple {}", name);
-
-        for field in T::ALL_FIELDS {
-            let pos = reader
-                .named_fields
-                .iter()
-                .position(|f| f.as_str() == *field)
-                .unwrap_or_else(|| panic!("field {} is not read for {}", field, name));
-            reader.named_fields.remove(pos);
-        }
-        assert!(reader.named_fields.is_empty(), "excessive fields are read for {}", name);
-        Ok(res)
-    }
-}
-
-#[derive(Debug)]
-pub struct TupleReader<'parent, R: ReadRaw> {
-    read_fields: u8,
-    parent: &'parent mut StrictReader<R>,
-}
-
-impl<R: ReadRaw> ReadTuple for TupleReader<'_, R> {
-    fn read_field<T: StrictDecode>(&mut self) -> Result<T, DecodeError> {
-        self.read_fields += 1;
-        T::strict_decode(self.parent)
-    }
-}
-
-#[derive(Debug)]
-pub struct StructReader<'parent, R: ReadRaw> {
-    named_fields: Vec<FieldName>,
-    parent: &'parent mut StrictReader<R>,
-}
-
-impl<R: ReadRaw> ReadStruct for StructReader<'_, R> {
-    fn read_field<T: StrictDecode>(&mut self, field: FieldName) -> Result<T, DecodeError> {
-        self.named_fields.push(field);
-        T::strict_decode(self.parent)
-    }
-}
-
-impl<R: ReadRaw> ReadUnion for StrictReader<R> {
-    type TupleReader<'parent>
-        = TupleReader<'parent, R>
-    where Self: 'parent;
-    type StructReader<'parent>
-        = StructReader<'parent, R>
-    where Self: 'parent;
-
-    fn read_tuple<'parent, 'me, T: StrictSum>(
-        &'me mut self,
-        inner: impl FnOnce(&mut Self::TupleReader<'parent>) -> Result<T, DecodeError>,
-    ) -> Result<T, DecodeError>
-    where
-        Self: 'parent,
-        'me: 'parent,
-    {
-        let mut reader = TupleReader {
-            read_fields: 0,
-            parent: self,
-        };
-        inner(&mut reader)
-    }
-
-    fn read_struct<'parent, 'me, T: StrictSum>(
-        &'me mut self,
-        inner: impl FnOnce(&mut Self::StructReader<'parent>) -> Result<T, DecodeError>,
-    ) -> Result<T, DecodeError>
-    where
-        Self: 'parent,
-        'me: 'parent,
-    {
-        let mut reader = StructReader {
-            named_fields: empty!(),
-            parent: self,
-        };
-        inner(&mut reader)
+    #[inline]
+    fn read_raw_len<const MAX_LEN: usize>(&mut self) -> Result<usize, DecodeError> {
+        self.0.read_raw_len::<MAX_LEN>()
     }
 }

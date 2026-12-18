@@ -10,10 +10,10 @@ homepage = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
 rust-version = { workspace = true }
-readme = "../README.md"
+readme = "README.md"
 
 [lib]
 
 [dependencies]
-amplify = { workspace = true }
-strict_encoding = { version = "2.8.0", path = ".." }
+amplify = { workspace = true, features = ["std", "derive"] }
+strict_encoding = { version = "3.0.0-beta.1", path = "..", features = ["std"] }

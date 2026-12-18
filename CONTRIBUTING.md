@@ -37,7 +37,7 @@ The codebase is maintained using the "contributor workflow" where everyone
 without exception contributes patch proposals using "pull requests". This
 facilitates social contribution, easy testing and peer review.
 
-To contribute a patch, the workflow is a as follows:
+To contribute a patch, the workflow is as follows:
 
 1. Fork Repository
 2. Create topic branch
@@ -49,7 +49,7 @@ Further, each commit, individually, should compile and pass tests, in order to
 ensure git bisect and other automated tools function properly.
 
 When adding a new feature thought must be given to the long term technical debt.
-Every new features should be covered by unit tests.
+Every new feature should be covered by unit tests.
 
 When refactoring, structure your PR to make it easy to review and don't hesitate
 to split it into multiple small, focused PRs.
@@ -70,7 +70,7 @@ When proposing changes via a pull-request or patch:
 
 * Isolate changes in separate commits to make the review process easier.
 * Don't make unrelated changes, unless it happens to be an obvious improvement to
-  code you are touching anyway ("boyscout rule").
+  code you are touching anyway ("boy scout rule").
 * Rebase on `master` when needed.
 * Keep your changesets small, specific and uncontroversial, so that they can be
   merged more quickly.
@@ -86,7 +86,7 @@ made within PRs into this branch.
 
 Prerequisites that a PR must satisfy for merging into the `master` branch:
 * the tip of any PR branch must compile and pass unit tests with no errors, with
-  every feature combination (including compiling the fuzztests) on MSRV, stable
+  every feature combination (including compiling the fuzz tests) on MSRV, stable
   and nightly compilers (this is partially automated with CI, so the rule
   is that we will not accept commits which do not pass GitHub CI);
 * contain all necessary tests for the introduced functional (either as a part of

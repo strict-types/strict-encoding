@@ -12,6 +12,9 @@ on:
       - develop
       - 'v[0-9]+.?*'
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -23,16 +26,24 @@ jobs:
       matrix:
         os: [ ubuntu-latest, macos-13, macos-latest, windows-latest ]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Test ${{matrix.os}}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Test ${{matrix.os}} (all features)
         run: cargo test --workspace --all-features --no-fail-fast
+      - name: Test ${{matrix.os}} (no_std + no_alloc core)
+        run: cargo test -p strict_encoding --no-default-features --no-fail-fast
+      - name: Test ${{matrix.os}} (no_std + no_alloc with derive)
+        run: cargo test -p strict_encoding --no-default-features --features derive --no-fail-fast
+      - name: Test ${{matrix.os}} (no_std + no_alloc with heapless and derive)
+        run: cargo test -p strict_encoding --no-default-features --features heapless,derive --no-fail-fast
+      - name: Test ${{matrix.os}} (no_std + alloc with derive)
+        run: cargo test -p strict_encoding --no-default-features --features alloc,derive --no-fail-fast
   wasm-testing:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: jetli/wasm-pack-action@v0.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+      - uses: jetli/wasm-pack-action@0d096b08b4e5a7de8c28de67e11e945404e9eefa # v0.4.0
       - name: Add wasm32 target
         run: rustup target add wasm32-unknown-unknown
       - name: Test main lib in headless Chrome

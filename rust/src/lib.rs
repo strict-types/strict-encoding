@@ -21,65 +21,85 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
+#![forbid(unsafe_code)]
 #![deny(
     non_upper_case_globals,
     non_camel_case_types,
     non_snake_case,
     unused_mut,
     unused_imports,
-    //dead_code,
-    //missing_docs
+    dead_code,
+    missing_docs
 )]
-#![cfg_attr(docsrs, feature(doc_auto_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(not(feature = "std"), no_std)]
 
-#[cfg(feature = "derive")]
-pub use derive::{StrictDecode, StrictDumb, StrictEncode, StrictType};
-#[cfg(not(feature = "derive"))]
-use derive::{StrictDecode, StrictDumb, StrictEncode, StrictType};
-#[cfg(feature = "derive")]
-pub use strict_encoding_derive as derive;
-#[cfg(not(feature = "derive"))]
-use strict_encoding_derive as derive;
+//! Deterministic, confined binary serialization ("strict encoding") for consensus-critical and
+//! client-side-validated data structures.
+//!
+//! Strict encoding guarantees a canonical binary wire representation with compile-time collection
+//! and stream byte-size bounds (`Confined`, [`StrictWriter`], [`StrictReader`]), `#![no_std]` and
+//! allocator-free (`no_alloc`) support by default, and zero `unsafe` code.
+//!
+//! # Core traits
+//!
+//! - [`WriteRaw`] and [`ReadRaw`]: low-level byte and length-prefix primitives over confined
+//!   writers and readers.
+//! - [`StrictEncode`] and [`StrictDecode`]: canonical binary encoding and decoding for primitives,
+//!   fixed-size `[T; LEN]` arrays (`1 <= LEN <= 65535`), tuples, `Option<T>`,
+//!   [`Confined`](amplify::confined::Confined) collections/strings (`heapless` or `alloc`),
+//!   restricted-charset ASCII strings (`alloc`), and user-defined types (via
+//!   `#[derive(StrictEncode, StrictDecode)]` when the `derive` feature is enabled).
+//! - [`StrictSerialize`] and [`StrictDeserialize`]: whole-object and framed stream serialization
+//!   and deserialization over slices, [`amplify_io`] streams, `Confined` byte buffers (`alloc`),
+//!   and `std::io` streams (`std`) bounded by [`MaxLen`] at the trait implementation level
+//!   (derivable via `#[derive(StrictSerialize, StrictDeserialize)]` with `#[strict_type(max_len =
+//!   ...)]` or `#[strict_encoding(max_len = ...)]`), including both EOF-verified whole-stream
+//!   deserialization ([`DeserializeError::DataNotEntirelyConsumed`]) and self-delimited
+//!   continuous-stream decoding.
+//!
+//! ```compile_fail
+//! use strict_encoding::{StrictDecode, StrictReader};
+//!
+//! // Zero-length fixed arrays `[T; 0]` are rejected at compile time.
+//! let mut reader = StrictReader::in_memory::<8>([]);
+//! let _: [u8; 0] = <[u8; 0]>::strict_decode(&mut reader).unwrap();
+//! ```
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
+extern crate core;
 
 #[macro_use]
 extern crate amplify;
-#[cfg(feature = "serde")]
-#[macro_use]
-extern crate serde;
 
-#[macro_use]
-mod macros;
-mod types;
-mod traits;
-#[macro_use]
-mod ident;
+#[cfg(feature = "derive")]
+pub use strict_encoding_derive::{
+    self as derive, StrictDecode, StrictDeserialize, StrictEncode, StrictSerialize,
+};
+
+mod embedded;
 mod error;
 mod reader;
+pub mod traits;
 mod writer;
-mod util;
-mod primitives;
-mod embedded;
-pub mod stl;
 #[cfg(test)]
 pub(crate) mod test;
 
-pub use embedded::{Byte, DecodeRawLe};
-pub use error::{DecodeError, DeserializeError, SerializeError};
-pub use ident::{FieldName, Ident, LibName, TypeName, VariantName, IDENT_MAX_LEN};
-pub use primitives::{NumCls, NumInfo, NumSize, Primitive};
-pub use reader::{ConfinedReader, StreamReader, StrictReader};
-pub use stl::{Bool, InvalidRString, RString, RestrictedCharSet, U1, U2, U3, U4, U5, U6, U7};
-pub use traits::*;
-pub use types::*;
-pub use util::{Sizing, Variant};
-pub use writer::{
-    SplitParent, StreamWriter, StrictParent, StrictWriter, StructWriter, UnionWriter,
+pub use amplify::ascii::{AsciiChar, AsciiCharset, AsciiError, AsciiStr, InvalidAsciiChar};
+#[cfg(feature = "alloc")]
+pub use amplify::ascii::{AsciiString, FromAsciiError};
+pub use amplify::astr;
+#[cfg(feature = "alloc")]
+pub use amplify::confined::{ConfinedAscii, ConfinedAsciiError};
+#[cfg(feature = "std")]
+pub use amplify_io::StdIo;
+pub use amplify_io::{self, Cursor, ErrorKind, IoError, IoPair, NullIo, ReadCounter, WriteCounter};
+pub use confined_io::{
+    self, ConfinedIo, ConfinedIoError, ConfinedReader, ConfinedWriter, UnfinishedIoError,
 };
-
-#[deprecated(since = "2.2.0", note = "use LIB_EMBEDDED")]
-pub const NO_LIB: &str = LIB_EMBEDDED;
-#[deprecated(since = "2.2.0", note = "use LIB_NAME_STD")]
-pub const STD_LIB: &str = "StdLib";
-pub const LIB_EMBEDDED: &str = "_";
-pub const LIB_NAME_STD: &str = "Std";
-pub const STRICT_TYPES_LIB: &str = "StrictTypes";
+pub use embedded::DecodeRawLe;
+pub use error::{DecodeError, DeserializeError, SerializeError};
+pub use reader::StrictReader;
+pub use traits::*;
+pub use writer::StrictWriter;
