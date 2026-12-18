@@ -45,10 +45,12 @@ use amplify::num::{
 use amplify::{Array, Wrapper};
 use confined_io::ConfinedIoError;
 
-#[cfg(feature = "heapless")]
+#[cfg(any(feature = "alloc", feature = "heapless"))]
 use crate::traits::CountingReader;
 #[cfg(feature = "alloc")]
-use crate::traits::{decode_fixed_nonzero_vec, STACK_ARRAY_LIMIT};
+use crate::traits::{decode_fixed_nonzero_vec, CountingWriter, STACK_ARRAY_LIMIT};
+#[cfg(feature = "alloc")]
+use crate::ErrorKind;
 use crate::{DecodeError, IoError, ReadRaw, StrictDecode, StrictEncode, WriteRaw};
 
 /// Reads a `MAX_LEN`-sized collection length prefix and verifies `MIN_LEN <= len <= MAX_LEN`.
@@ -57,6 +59,9 @@ use crate::{DecodeError, IoError, ReadRaw, StrictDecode, StrictEncode, WriteRaw}
 fn read_confined_len<const MIN_LEN: usize, const MAX_LEN: usize>(
     reader: &mut (impl ReadRaw + ?Sized),
 ) -> Result<usize, DecodeError> {
+    const {
+        assert!(MIN_LEN <= MAX_LEN, "invalid confinement bounds");
+    }
     let len = reader.read_raw_len::<MAX_LEN>()?;
     if len < MIN_LEN {
         return Err(confined::Error::Undersize {
@@ -666,10 +671,21 @@ impl<T: StrictEncode + Ord, const MIN_LEN: usize, const MAX_LEN: usize> StrictEn
     #[inline]
     fn strict_encode<W: WriteRaw>(&self, mut writer: W) -> Result<W, IoError> {
         writer.write_raw_len::<MAX_LEN>(self.len())?;
-        for item in self {
-            writer = item.strict_encode(writer)?;
+        if self.is_empty() {
+            return Ok(writer);
         }
-        Ok(writer)
+        let mut counting = CountingWriter {
+            inner: writer,
+            bytes_written: 0,
+        };
+        for item in self {
+            let before = counting.bytes_written;
+            counting = item.strict_encode(counting)?;
+            if counting.bytes_written == before {
+                return Err(IoError::from_kind(ErrorKind::InvalidInput));
+            }
+        }
+        Ok(counting.inner)
     }
 }
 
@@ -680,8 +696,18 @@ impl<T: StrictDecode + Ord, const MIN_LEN: usize, const MAX_LEN: usize> StrictDe
     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
         let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
         let mut col = BTreeSet::<T>::new();
+        let mut counting = CountingReader {
+            inner: reader,
+            bytes_read: 0,
+        };
         for _ in 0..len {
-            let item = StrictDecode::strict_decode(reader)?;
+            let before = counting.bytes_read;
+            let item = StrictDecode::strict_decode(&mut counting)?;
+            if counting.bytes_read == before {
+                return Err(DecodeError::DataIntegrityError(
+                    "zero-sized wire element is not allowed in variable-length collections",
+                ));
+            }
             if let Some(last) = col.last() {
                 match last.cmp(&item) {
                     Ordering::Greater => return Err(DecodeError::BrokenSetOrder),
@@ -689,7 +715,9 @@ impl<T: StrictDecode + Ord, const MIN_LEN: usize, const MAX_LEN: usize> StrictDe
                     Ordering::Less => {}
                 }
             }
-            col.insert(item);
+            if !col.insert(item) {
+                return Err(DecodeError::RepeatedSetValue);
+            }
         }
         Confined::try_from(col).map_err(DecodeError::from)
     }
@@ -702,11 +730,22 @@ impl<K: StrictEncode + Ord, V: StrictEncode, const MIN_LEN: usize, const MAX_LEN
     #[inline]
     fn strict_encode<W: WriteRaw>(&self, mut writer: W) -> Result<W, IoError> {
         writer.write_raw_len::<MAX_LEN>(self.len())?;
-        for (k, v) in self {
-            writer = k.strict_encode(writer)?;
-            writer = v.strict_encode(writer)?;
+        if self.is_empty() {
+            return Ok(writer);
         }
-        Ok(writer)
+        let mut counting = CountingWriter {
+            inner: writer,
+            bytes_written: 0,
+        };
+        for (k, v) in self {
+            let before = counting.bytes_written;
+            counting = k.strict_encode(counting)?;
+            counting = v.strict_encode(counting)?;
+            if counting.bytes_written == before {
+                return Err(IoError::from_kind(ErrorKind::InvalidInput));
+            }
+        }
+        Ok(counting.inner)
     }
 }
 
@@ -717,8 +756,13 @@ impl<K: StrictDecode + Ord, V: StrictDecode, const MIN_LEN: usize, const MAX_LEN
     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
         let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
         let mut col = BTreeMap::<K, V>::new();
+        let mut counting = CountingReader {
+            inner: reader,
+            bytes_read: 0,
+        };
         for _ in 0..len {
-            let key = StrictDecode::strict_decode(reader)?;
+            let before = counting.bytes_read;
+            let key = StrictDecode::strict_decode(&mut counting)?;
             if let Some((last, _)) = col.last_key_value() {
                 match last.cmp(&key) {
                     Ordering::Greater => return Err(DecodeError::BrokenMapOrder),
@@ -726,8 +770,15 @@ impl<K: StrictDecode + Ord, V: StrictDecode, const MIN_LEN: usize, const MAX_LEN
                     Ordering::Less => {}
                 }
             }
-            let val = StrictDecode::strict_decode(reader)?;
-            col.insert(key, val);
+            let val = StrictDecode::strict_decode(&mut counting)?;
+            if counting.bytes_read == before {
+                return Err(DecodeError::DataIntegrityError(
+                    "zero-sized wire element is not allowed in variable-length collections",
+                ));
+            }
+            if col.insert(key, val).is_some() {
+                return Err(DecodeError::RepeatedMapValue);
+            }
         }
         Confined::try_from(col).map_err(DecodeError::from)
     }
@@ -849,10 +900,16 @@ impl<const CAP: usize, L: heapless::LenType, const MIN_LEN: usize, const MAX_LEN
             return Err(DecodeError::Confinement(confined::Error::CapacityExceeded { len: CAP }));
         }
         let mut bytes = heapless::Vec::<u8, CAP, L>::new();
-        bytes.resize_default(len).map_err(|_| {
-            DecodeError::Confinement(confined::Error::CapacityExceeded { len: CAP })
-        })?;
-        reader.read_raw_buf::<MAX_LEN>(&mut bytes)?;
+        let mut rem = len;
+        let mut chunk = [0u8; 256];
+        while rem > 0 {
+            let n = rem.min(chunk.len());
+            reader.read_raw_buf::<MAX_LEN>(&mut chunk[..n])?;
+            bytes.extend_from_slice(&chunk[..n]).map_err(|_| {
+                DecodeError::Confinement(confined::Error::CapacityExceeded { len: CAP })
+            })?;
+            rem -= n;
+        }
         let s = heapless::String::<CAP, L>::from_utf8(bytes)?;
         Confined::try_from(s).map_err(DecodeError::from)
     }

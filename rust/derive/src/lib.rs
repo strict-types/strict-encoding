@@ -517,6 +517,19 @@ mod tests {
         };
         assert!(StrictDerive::try_from(tag_negative).is_err());
 
+        let tag_bad_suffix: DeriveInput = parse_quote! {
+            #[strict_type(tags = custom)]
+            enum BadSuffixTag {
+                #[strict_type(tag = 1u16)]
+                A(u8),
+            }
+        };
+        assert!(StrictDerive::try_from(tag_bad_suffix)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("must have type `u8`"));
+
         let dup_custom: DeriveInput = parse_quote! {
             #[strict_type(tags = custom)]
             enum DupCustom {
@@ -710,6 +723,22 @@ mod tests {
         assert!(engine.derive_serialize().unwrap_err().to_string().contains("unit types"));
         assert!(engine.derive_deserialize().unwrap_err().to_string().contains("unit types"));
 
+        let empty_braced: DeriveInput = parse_quote! {
+            #[strict_type(max_len = 8)]
+            struct EmptyBracedMaxLen {}
+        };
+        let engine = StrictDerive::try_from(empty_braced).unwrap();
+        assert!(engine.derive_serialize().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_deserialize().unwrap_err().to_string().contains("non-skipped field"));
+
+        let all_skipped: DeriveInput = parse_quote! {
+            #[strict_type(max_len = 8)]
+            struct AllSkippedMaxLen(#[strict_type(skip)] u8);
+        };
+        let engine = StrictDerive::try_from(all_skipped).unwrap();
+        assert!(engine.derive_serialize().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_deserialize().unwrap_err().to_string().contains("non-skipped field"));
+
         let c_union: DeriveInput = parse_quote! {
             #[strict_type(max_len = 8)]
             union UnionMaxLen {
@@ -845,7 +874,11 @@ mod tests {
         // Generic bounds inference for StrictSerialize and StrictDeserialize
         let generic_skip: DeriveInput = parse_quote! {
             #[strict_encoding(crate = custom_se, max_len = 128)]
-            struct GenericPacket<A, B>(A, #[strict_type(skip)] B);
+            struct GenericPacket<A, B>(
+                A,
+                #[strict_type(skip)] B,
+                #[strict_type(skip)] HeaplessVec<A, 4, 0, 4>,
+            );
         };
         let engine = StrictDerive::try_from(generic_skip).unwrap();
         let ser_ts = engine.derive_serialize().unwrap().to_string();
@@ -853,6 +886,16 @@ mod tests {
         assert!(ser_ts.contains("A : custom_se :: StrictEncode"));
         assert!(!ser_ts.contains("B :"));
         assert!(deser_ts.contains("A : custom_se :: StrictEncode + custom_se :: StrictDecode"));
+        assert!(!deser_ts.contains("A : :: core :: default :: Default"));
         assert!(deser_ts.contains("B : :: core :: default :: Default"));
+
+        // Repeated associated types are deduplicated in inferred `where` predicates
+        let dup_assoc: DeriveInput = parse_quote! {
+            #[strict_type(max_len = 64)]
+            struct DupAssoc<T: Iterator>(T::Item, T::Item);
+        };
+        let assoc_engine = StrictDerive::try_from(dup_assoc).unwrap();
+        let enc_assoc = assoc_engine.derive_encode().unwrap().to_string();
+        assert_eq!(enc_assoc.matches("T :: Item : strict_encoding :: StrictEncode").count(), 1);
     }
 }

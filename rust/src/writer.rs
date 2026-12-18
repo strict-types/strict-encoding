@@ -96,6 +96,12 @@ impl StrictWriter<ConfinedWriter<Vec<u8>, 0, 0>> {
 impl StrictWriter<ConfinedWriter<Cursor<[u8; 0]>, 0, 0>> {
     /// Creates a stack-allocated [`StrictWriter`] backed by `[u8; MAX]` inside a [`Cursor`],
     /// confined to `0..=MAX` bytes without requiring an allocator.
+    ///
+    /// # Stack Usage
+    ///
+    /// Because `[u8; MAX]` is allocated directly on the stack, avoid large `MAX` values on
+    /// constrained or embedded stacks; prefer [`Self::slice`] or (`alloc`) [`Self::in_memory`]
+    /// when `MAX` exceeds a few kilobytes.
     #[inline]
     pub fn buffer<const MAX: usize>() -> StrictWriter<ConfinedWriter<Cursor<[u8; MAX]>, 0, MAX>> {
         StrictWriter(ConfinedWriter::new(Cursor::new([0u8; MAX])))

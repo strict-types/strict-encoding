@@ -258,6 +258,13 @@ pub enum ResolvedEnum<'a> {
 fn parse_u8_tag_from_attr(attr: &ParametrizedAttr) -> Result<Option<(Span, u8)>> {
     match attr.value(ATTR_TAG) {
         Some(Value::Lit(Lit::Int(lit))) => {
+            let suffix = lit.suffix();
+            if !suffix.is_empty() && suffix != "u8" {
+                return Err(Error::new(
+                    lit.span(),
+                    format!("variant `tag` integer literal `{lit}` must have type `u8`"),
+                ));
+            }
             let val = lit.base10_parse::<u8>().map_err(|_| {
                 Error::new(
                     lit.span(),
@@ -525,7 +532,10 @@ fn collect_bounds(
                         || last.ident == "Vec"
                         || last.ident == "VecDeque"
                         || last.ident == "BTreeSet"
-                        || last.ident == "BTreeMap")
+                        || last.ident == "BTreeMap"
+                        || last.ident == "HeaplessVec"
+                        || last.ident == "HeaplessDeque"
+                        || last.ident == "Deque")
                 {
                     return;
                 }
@@ -688,14 +698,22 @@ impl StrictDerive {
                 for param in codec_params {
                     where_clause.predicates.push(parse_quote!(#param: #codec_bound));
                 }
+                let mut seen_codec_assoc = BTreeSet::new();
                 for assoc_ty in codec_assoc {
-                    where_clause.predicates.push(parse_quote!(#assoc_ty: #codec_bound));
+                    if seen_codec_assoc.insert(quote!(#assoc_ty).to_string()) {
+                        where_clause.predicates.push(parse_quote!(#assoc_ty: #codec_bound));
+                    }
                 }
                 for param in default_params {
                     where_clause.predicates.push(parse_quote!(#param: ::core::default::Default));
                 }
+                let mut seen_default_assoc = BTreeSet::new();
                 for assoc_ty in default_assoc {
-                    where_clause.predicates.push(parse_quote!(#assoc_ty: ::core::default::Default));
+                    if seen_default_assoc.insert(quote!(#assoc_ty).to_string()) {
+                        where_clause
+                            .predicates
+                            .push(parse_quote!(#assoc_ty: ::core::default::Default));
+                    }
                 }
             }
         }

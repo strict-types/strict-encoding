@@ -973,4 +973,167 @@ mod alloc_tests {
         );
         assert_eq!(r.unbox().count(), 4);
     }
+
+    #[test]
+    fn btreeset_and_btreemap_reject_zero_wire_elements_and_broken_ord_duplicates() {
+        use core::cmp::Ordering;
+        use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        // Unit `()` in BTreeSet and `((), ())` in BTreeMap must fail on non-empty encode & decode
+        let unit_set = Confined::<BTreeSet<()>, 0, 8>::try_from(BTreeSet::from([()])).unwrap();
+        let err = unit_set.strict_encode(StrictWriter::in_memory::<16>()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        let mut r = StrictReader::in_memory::<8>([1u8]);
+        assert!(matches!(
+            Confined::<BTreeSet<()>, 0, 8>::strict_decode(&mut r),
+            Err(DecodeError::DataIntegrityError(_))
+        ));
+
+        let unit_map =
+            Confined::<BTreeMap<(), ()>, 0, 8>::try_from(BTreeMap::from([((), ())])).unwrap();
+        let err = unit_map.strict_encode(StrictWriter::in_memory::<16>()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        let mut r = StrictReader::in_memory::<8>([1u8]);
+        assert!(matches!(
+            Confined::<BTreeMap<(), ()>, 0, 8>::strict_decode(&mut r),
+            Err(DecodeError::DataIntegrityError(_))
+        ));
+
+        // 4-byte max-u32 hostile length prefix must abort on iteration 0 without spinning
+        let mut r = StrictReader::in_memory::<8>([0xFFu8, 0xFF, 0xFF, 0xFF]);
+        assert!(matches!(
+            Confined::<BTreeSet<()>, 0, { u32::MAX as usize }>::strict_decode(&mut r),
+            Err(DecodeError::DataIntegrityError(_))
+        ));
+        let mut r = StrictReader::in_memory::<8>([0xFFu8, 0xFF, 0xFF, 0xFF]);
+        assert!(matches!(
+            Confined::<BTreeMap<(), ()>, 0, { u32::MAX as usize }>::strict_decode(&mut r),
+            Err(DecodeError::DataIntegrityError(_))
+        ));
+
+        // Empty BTreeSet<()> and BTreeMap<(), ()>, as well as BTreeMap<u8, ()> (1 byte/entry), work
+        encoding(&Confined::<BTreeSet<()>, 0, 8>::new(), [0x00]);
+        encoding(&Confined::<BTreeMap<(), ()>, 0, 8>::new(), [0x00]);
+        let u8_unit_map =
+            Confined::<BTreeMap<u8, ()>, 0, 8>::try_from(BTreeMap::from([(1u8, ()), (2u8, ())]))
+                .unwrap();
+        encoding(&u8_unit_map, [2, 1, 2]);
+
+        // Distinct keys decoded from 0 wire bytes must abort on iteration 0 instead of spinning
+        static ZERO_DECODES: AtomicUsize = AtomicUsize::new(0);
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+        struct ZeroWireKey(usize);
+        impl StrictDecode for ZeroWireKey {
+            fn strict_decode(_reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+                Ok(Self(ZERO_DECODES.fetch_add(1, AtomicOrdering::SeqCst)))
+            }
+        }
+
+        ZERO_DECODES.store(0, AtomicOrdering::SeqCst);
+        let mut r = StrictReader::in_memory::<2>([10u8, 0]);
+        assert!(matches!(
+            Confined::<BTreeSet<ZeroWireKey>, 0, 1000>::strict_decode(&mut r),
+            Err(DecodeError::DataIntegrityError(_))
+        ));
+        assert_eq!(ZERO_DECODES.load(AtomicOrdering::SeqCst), 1);
+
+        ZERO_DECODES.store(0, AtomicOrdering::SeqCst);
+        let mut r = StrictReader::in_memory::<2>([10u8, 0]);
+        assert!(matches!(
+            Confined::<BTreeMap<ZeroWireKey, ()>, 0, 1000>::strict_decode(&mut r),
+            Err(DecodeError::DataIntegrityError(_))
+        ));
+        assert_eq!(ZERO_DECODES.load(AtomicOrdering::SeqCst), 1);
+
+        // Non-transitive Ord where 0 < 1, 1 < 2, but 0 == 2 must reject duplicate overwrite
+        #[derive(Copy, Clone, Debug)]
+        struct NonTransitiveKey(u8);
+        impl PartialEq for NonTransitiveKey {
+            fn eq(&self, other: &Self) -> bool { self.cmp(other) == Ordering::Equal }
+        }
+        impl Eq for NonTransitiveKey {}
+        impl PartialOrd for NonTransitiveKey {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
+        }
+        impl Ord for NonTransitiveKey {
+            fn cmp(&self, other: &Self) -> Ordering {
+                if self.0 == other.0 || (self.0.is_multiple_of(2) && other.0.is_multiple_of(2)) {
+                    Ordering::Equal
+                } else {
+                    self.0.cmp(&other.0)
+                }
+            }
+        }
+        impl StrictDecode for NonTransitiveKey {
+            fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+                u8::strict_decode(reader).map(Self)
+            }
+        }
+
+        let mut r = StrictReader::in_memory::<16>([3u8, 0, 1, 2]);
+        assert_eq!(
+            Confined::<BTreeSet<NonTransitiveKey>, 0, 8>::strict_decode(&mut r),
+            Err(DecodeError::RepeatedSetValue)
+        );
+        let mut r = StrictReader::in_memory::<16>([3u8, 0, 10, 1, 20, 2, 30]);
+        assert_eq!(
+            Confined::<BTreeMap<NonTransitiveKey, u8>, 0, 8>::strict_decode(&mut r),
+            Err(DecodeError::RepeatedMapValue)
+        );
+    }
+
+    #[test]
+    fn impossible_isize_vec_len_and_large_truncated_probe_fail_fast() {
+        struct PanicOnRead;
+        impl ReadRaw for PanicOnRead {
+            fn read_raw_buf<const MAX_LEN: usize>(
+                &mut self,
+                _buf: &mut [u8],
+            ) -> Result<(), IoError> {
+                panic!("must reject impossible Vec allocation before reading any element bytes");
+            }
+        }
+
+        let impossible_elems = (isize::MAX as usize) / core::mem::size_of::<u1024>() + 1;
+        let err = u1024::strict_decode_vec::<{ usize::MAX }>(&mut PanicOnRead, impossible_elems)
+            .unwrap_err();
+        match err {
+            DecodeError::Io(io_err) => assert_eq!(io_err.kind(), ErrorKind::OutOfMemory),
+            other => panic!("expected OutOfMemory, got {other:?}"),
+        }
+
+        let err =
+            <(u1024,)>::strict_decode_vec::<{ usize::MAX }>(&mut PanicOnRead, impossible_elems)
+                .unwrap_err();
+        match err {
+            DecodeError::Io(io_err) => assert_eq!(io_err.kind(), ErrorKind::OutOfMemory),
+            other => panic!("expected OutOfMemory, got {other:?}"),
+        }
+
+        let impossible_bytes = (isize::MAX as usize) + 1;
+        let io_err = PanicOnRead.read_raw::<{ usize::MAX }>(impossible_bytes).unwrap_err();
+        assert_eq!(io_err.kind(), ErrorKind::OutOfMemory);
+
+        struct ProbeTrackingReader {
+            requested: usize,
+        }
+        impl ReadRaw for ProbeTrackingReader {
+            fn read_raw_buf<const MAX_LEN: usize>(
+                &mut self,
+                buf: &mut [u8],
+            ) -> Result<(), IoError> {
+                self.requested += buf.len();
+                Err(IoError::from_kind(ErrorKind::UnexpectedEof))
+            }
+        }
+
+        let mut tracker = ProbeTrackingReader { requested: 0 };
+        let err = tracker.read_raw::<1_000_000>(1_000_000).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
+        assert!(
+            tracker.requested <= 1024,
+            "requested too many bytes before EOF: {}",
+            tracker.requested
+        );
+    }
 }

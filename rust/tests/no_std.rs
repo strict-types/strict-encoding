@@ -226,14 +226,59 @@ mod derived_no_alloc {
 
         // Confinement Oversize without alloc
         let tight = NoAllocTight([1, 2, 3, 4, 5]);
-        assert!(matches!(
+        assert_eq!(
             tight.strict_serialized_len(),
-            Err(SerializeError::Confinement(confined::Error::Oversize { max_len: 4, .. }))
-        ));
-        assert!(matches!(
+            Err(SerializeError::Confinement(confined::Error::Oversize { len: 5, max_len: 4 }))
+        );
+        assert_eq!(
             tight.strict_serialize_to_slice(&mut raw),
-            Err(SerializeError::Confinement(confined::Error::Oversize { max_len: 4, .. }))
-        ));
+            Err(SerializeError::Confinement(confined::Error::Oversize { len: 5, max_len: 4 }))
+        );
+
+        // Inner field `max_len = 0` or `max_len = 3` inside outer `MaxLen<128>` must preserve
+        // exact inner bounds rather than being rewritten to `max_len: 128` in `no_alloc`
+        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+        struct InnerBoundedField(usize);
+        impl StrictEncode for InnerBoundedField {
+            fn strict_encode<W: strict_encoding::WriteRaw>(
+                &self,
+                mut writer: W,
+            ) -> Result<W, strict_encoding::IoError> {
+                writer.write_raw_len::<3>(self.0)?;
+                Ok(writer)
+            }
+        }
+        impl StrictDecode for InnerBoundedField {
+            fn strict_decode(
+                reader: &mut impl strict_encoding::ReadRaw,
+            ) -> Result<Self, DecodeError> {
+                reader.read_raw_len::<0>().map(Self)
+            }
+        }
+        impl StrictSerialize for InnerBoundedField {
+            type MaxLen = strict_encoding::MaxLen<128>;
+        }
+        impl StrictDeserialize for InnerBoundedField {}
+
+        assert_eq!(
+            InnerBoundedField(5).strict_serialized_len(),
+            Err(SerializeError::Confinement(confined::Error::Oversize { len: 5, max_len: 3 }))
+        );
+        assert_eq!(
+            InnerBoundedField(5).strict_serialize_to_slice(&mut raw),
+            Err(SerializeError::Confinement(confined::Error::Oversize { len: 5, max_len: 3 }))
+        );
+        assert_eq!(
+            InnerBoundedField::from_strict_serialized_slice(&[0x01]),
+            Err(DeserializeError::Decode(DecodeError::Confinement(confined::Error::Oversize {
+                len: 1,
+                max_len: 0
+            })))
+        );
+        assert_eq!(
+            InnerBoundedField::strict_decode_stream_io(&[0x01u8][..]),
+            Err(DecodeError::Confinement(confined::Error::Oversize { len: 1, max_len: 0 }))
+        );
         assert!(matches!(
             NoAllocPacket::from_strict_serialized_slice(&[0u8; 129]),
             Err(DeserializeError::Decode(DecodeError::Confinement(confined::Error::Oversize {

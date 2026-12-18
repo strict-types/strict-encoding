@@ -31,12 +31,21 @@ impl StrictDerive {
     pub fn derive_serialize(&self) -> Result<TokenStream2> {
         self.reject_unsupported("StrictSerialize")?;
 
-        if matches!(self.inner, DataInner::Struct(ParsedFields::Unit)) {
-            return Err(Error::new(
-                Span::call_site(),
-                "StrictSerialize must not be derived on unit types. Use just a unit type instead \
-                 when encoding parent structure.",
-            ));
+        match &self.inner {
+            DataInner::Struct(ParsedFields::Unit) => {
+                return Err(Error::new(
+                    Span::call_site(),
+                    "StrictSerialize must not be derived on unit types. Use just a unit type \
+                     instead when encoding parent structure.",
+                ));
+            }
+            DataInner::Struct(parsed @ ParsedFields::Named(_)) => {
+                parsed.validate_field_count(self.conf.span, "struct")?;
+            }
+            DataInner::Struct(parsed @ ParsedFields::Unnamed(_)) => {
+                parsed.validate_field_count(self.conf.span, "tuple struct")?;
+            }
+            _ => {}
         }
 
         let Some(ref max_len) = self.conf.max_len else {

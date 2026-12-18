@@ -49,6 +49,13 @@ impl<R: Read, const MIN: usize, const MAX: usize> ReadRaw for ConfinedReader<R, 
 
     #[inline]
     fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
+        if LEN > self.remaining() {
+            return Err(ConfinedIoError::Oversize {
+                count: self.count().saturating_add(LEN),
+                max: MAX,
+            }
+            .into());
+        }
         let mut buf = [0u8; LEN];
         self.read_exact(&mut buf)?;
         Ok(buf)
@@ -97,6 +104,13 @@ impl<
 
     #[inline]
     fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
+        if LEN > self.read_remaining() {
+            return Err(ConfinedIoError::Oversize {
+                count: self.read_count().saturating_add(LEN),
+                max: READ_MAX,
+            }
+            .into());
+        }
         let mut buf = [0u8; LEN];
         self.read_exact(&mut buf)?;
         Ok(buf)
