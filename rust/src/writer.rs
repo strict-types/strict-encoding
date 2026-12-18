@@ -21,10 +21,12 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-use amplify::io::traits::Write;
-use amplify::io::{ConfinedIoError, ConfinedWriter, IoError, NullIo, WriteCounter};
+use amplify_io::traits::Write;
+use amplify_io::{Cursor, IoError, NullIo, WriteCounter};
+use confined_io::{ConfinedIoError, ConfinedWriter};
 
 use crate::WriteRaw;
 
@@ -44,15 +46,36 @@ impl<W: Write, const MIN: usize, const MAX: usize> WriteRaw for ConfinedWriter<W
 }
 
 /// High-level wrapper around a [`WriteRaw`] byte sink used during strict encoding.
-#[derive(Debug, From)]
+#[derive(Clone, Debug, From)]
 pub struct StrictWriter<W: WriteRaw>(W);
 
+#[cfg(feature = "alloc")]
 impl StrictWriter<ConfinedWriter<Vec<u8>, 0, 0>> {
     /// Creates an in-memory [`StrictWriter`] backed by a `Vec<u8>` confined to at most `MAX`
     /// bytes.
     #[inline]
     pub fn in_memory<const MAX: usize>() -> StrictWriter<ConfinedWriter<Vec<u8>, 0, MAX>> {
         StrictWriter(ConfinedWriter::vec())
+    }
+}
+
+impl StrictWriter<ConfinedWriter<Cursor<[u8; 0]>, 0, 0>> {
+    /// Creates a stack-allocated [`StrictWriter`] backed by `[u8; MAX]` in a [`Cursor`] confined
+    /// to at most `MAX` bytes without requiring an allocator.
+    #[inline]
+    pub fn buffer<const MAX: usize>() -> StrictWriter<ConfinedWriter<Cursor<[u8; MAX]>, 0, MAX>> {
+        StrictWriter(ConfinedWriter::new(Cursor::new([0u8; MAX])))
+    }
+}
+
+impl<'a> StrictWriter<ConfinedWriter<Cursor<&'a mut [u8]>, 0, 0>> {
+    /// Creates a [`StrictWriter`] writing into `buf` via [`Cursor`] confined to at most `MAX`
+    /// bytes without requiring an allocator.
+    #[inline]
+    pub fn slice<const MAX: usize>(
+        buf: &'a mut [u8],
+    ) -> StrictWriter<ConfinedWriter<Cursor<&'a mut [u8]>, 0, MAX>> {
+        StrictWriter(ConfinedWriter::new(Cursor::new(buf)))
     }
 }
 
@@ -76,7 +99,7 @@ impl StrictWriter<ConfinedWriter<NullIo, 0, 0>> {
 }
 
 impl<W: Write> StrictWriter<ConfinedWriter<W, 0, 0>> {
-    /// Wraps an [`amplify::io::traits::Write`] stream in a [`StrictWriter`] confined to `MAX`
+    /// Wraps an [`amplify_io::traits::Write`] stream in a [`StrictWriter`] confined to `MAX`
     /// bytes.
     #[inline]
     pub fn stream<const MAX: usize>(writer: W) -> StrictWriter<ConfinedWriter<W, 0, MAX>> {

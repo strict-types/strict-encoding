@@ -61,7 +61,7 @@ use std::fmt::Debug;
 use std::io;
 
 use strict_encoding::{
-    DecodeError, DeserializeError, IoError, StrictDecode, StrictEncode, StrictReader, StrictWriter,
+    DecodeError, IoError, StrictDecode, StrictEncode, StrictReader, StrictWriter,
 };
 
 /// Failures occurring during strict encoding roundtrip tests.
@@ -152,7 +152,9 @@ where T: StrictEncode + StrictDecode + PartialEq + Clone + Debug {
         .map_err(|e| DataEncodingTestFailure::DecoderFailure(e, encoded_object.clone()))?;
     if !reader.into_cursor().is_eof() {
         return Err(DataEncodingTestFailure::DecoderFailure(
-            DecodeError::DataIntegrityError(DeserializeError::DataNotEntirelyConsumed.to_string()),
+            DecodeError::DataIntegrityError(
+                "data are not entirely consumed during strict deserialize operation",
+            ),
             encoded_object,
         ));
     }
@@ -195,7 +197,9 @@ where T: StrictEncode + StrictDecode + PartialEq + Clone + Debug {
         .map_err(|e| DataEncodingTestFailure::DecoderFailure(e, raw.to_vec()))?;
     if !reader.into_cursor().is_eof() {
         return Err(DataEncodingTestFailure::DecoderFailure(
-            DecodeError::DataIntegrityError(DeserializeError::DataNotEntirelyConsumed.to_string()),
+            DecodeError::DataIntegrityError(
+                "data are not entirely consumed during strict deserialize operation",
+            ),
             raw.to_vec(),
         ));
     }

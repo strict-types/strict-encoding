@@ -3,7 +3,7 @@ name = "strict_encoding"
 version = { workspace = true }
 description = "Strict encoding: deterministic & confined binary serialization for strict types"
 keywords = ["strict-types", "gadt", "serialization", "no-std", "protobuf"]
-categories = ["encoding", "parsing", "no-std"]
+categories = ["encoding", "parsing", "no-std", "no-std::no-alloc"]
 authors = { workspace = true }
 repository = { workspace = true }
 homepage = { workspace = true }
@@ -14,7 +14,9 @@ readme = "README.md"
 exclude = ["derive", "test_helpers"]
 
 [dependencies]
-amplify = { workspace = true, features = ["alloc", "derive", "ascii", "hex"] }
+amplify = { workspace = true, features = ["derive", "hex"] }
+amplify_io = { workspace = true }
+confined_io = { workspace = true }
 strict_encoding_derive = { version = "3.0.0-beta.1", path = "derive", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
@@ -26,10 +28,24 @@ default = [
 ]
 all = [
     "std",
+    "alloc",
+    "heapless",
     "derive"
 ]
+alloc = [
+    "amplify/alloc",
+    "amplify/ascii",
+    "amplify_io/alloc",
+    "confined_io/alloc"
+]
+heapless = [
+    "amplify/heapless"
+]
 std = [
-    "amplify/std"
+    "alloc",
+    "amplify/std",
+    "amplify_io/std",
+    "confined_io/std"
 ]
 derive = [
     "dep:strict_encoding_derive"

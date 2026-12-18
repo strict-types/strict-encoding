@@ -21,18 +21,55 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-use amplify::io::traits::Read;
-use amplify::io::{
-    ConfinedIoError, ConfinedReader, Cursor, ErrorKind, IoError, ReadCounter, Repeat,
-};
+use amplify_io::traits::Read;
+#[cfg(feature = "alloc")]
+use amplify_io::ErrorKind;
+use amplify_io::{Cursor, IoError, ReadCounter, Repeat};
+use confined_io::{ConfinedIoError, ConfinedReader};
 
 use crate::{DecodeError, ReadRaw};
 
+#[cfg(feature = "alloc")]
 const MAX_PREALLOC: usize = 64 * 1024;
 
 impl<R: Read, const MIN: usize, const MAX: usize> ReadRaw for ConfinedReader<R, MIN, MAX> {
+    #[inline]
+    fn read_raw_buf<const MAX_LEN: usize>(&mut self, buf: &mut [u8]) -> Result<(), IoError> {
+        if buf.len() > MAX_LEN {
+            return Err(ConfinedIoError::Oversize {
+                count: buf.len(),
+                max: MAX_LEN,
+            }
+            .into());
+        }
+        if buf.len() > self.remaining() {
+            return Err(ConfinedIoError::Oversize {
+                count: self.count().saturating_add(buf.len()),
+                max: MAX,
+            }
+            .into());
+        }
+        self.read_exact(buf)
+    }
+
+    #[inline]
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
+        if LEN > self.remaining() {
+            return Err(ConfinedIoError::Oversize {
+                count: self.count().saturating_add(LEN),
+                max: MAX,
+            }
+            .into());
+        }
+        let mut buf = [0u8; LEN];
+        self.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    #[cfg(feature = "alloc")]
     #[inline]
     fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
         if len > MAX_LEN {
@@ -68,20 +105,6 @@ impl<R: Read, const MIN: usize, const MAX: usize> ReadRaw for ConfinedReader<R, 
         }
         Ok(buf)
     }
-
-    #[inline]
-    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
-        if LEN > self.remaining() {
-            return Err(ConfinedIoError::Oversize {
-                count: self.count().saturating_add(LEN),
-                max: MAX,
-            }
-            .into());
-        }
-        let mut buf = [0u8; LEN];
-        self.read_exact(&mut buf)?;
-        Ok(buf)
-    }
 }
 
 /// High-level wrapper around a [`ReadRaw`] byte source used during strict decoding.
@@ -110,7 +133,7 @@ impl StrictReader<ConfinedReader<ReadCounter<Repeat>, 0, 0>> {
     ///
     /// Because this reader supplies `0x00` for every byte read:
     /// - Decoding types that reject all-zero bytes — such as `NonZeroU*`, `Confined` collections or
-    ///   [`crate::ConfinedAscii`] with `MIN_LEN > 0`, or enums/unions without tag `0` — will
+    ///   restricted ASCII strings with `MIN_LEN > 0`, or enums/unions without tag `0` — will
     ///   **always fail** with a [`DecodeError`].
     /// - Sum types (`Option<T>`, enums, unions) will only exercise and measure the `0`-tag branch.
     #[inline]
@@ -121,7 +144,7 @@ impl StrictReader<ConfinedReader<ReadCounter<Repeat>, 0, 0>> {
 }
 
 impl<R: Read> StrictReader<ConfinedReader<R, 0, 0>> {
-    /// Wraps an [`amplify::io::traits::Read`] stream in a [`StrictReader`] confined to `MAX` bytes.
+    /// Wraps an [`amplify_io::traits::Read`] stream in a [`StrictReader`] confined to `MAX` bytes.
     #[inline]
     pub fn stream<const MAX: usize>(reader: R) -> StrictReader<ConfinedReader<R, 0, MAX>> {
         StrictReader(ConfinedReader::new(reader))
@@ -140,13 +163,19 @@ impl<R: ReadRaw> StrictReader<R> {
 
 impl<R: ReadRaw> ReadRaw for StrictReader<R> {
     #[inline]
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
-        self.0.read_raw::<MAX_LEN>(len)
+    fn read_raw_buf<const MAX_LEN: usize>(&mut self, buf: &mut [u8]) -> Result<(), IoError> {
+        self.0.read_raw_buf::<MAX_LEN>(buf)
     }
 
     #[inline]
     fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
         self.0.read_raw_array::<LEN>()
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
+        self.0.read_raw::<MAX_LEN>(len)
     }
 
     #[inline]

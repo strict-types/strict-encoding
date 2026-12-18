@@ -38,8 +38,8 @@
 //! client-side-validated data structures.
 //!
 //! Strict encoding guarantees a canonical binary wire representation with compile-time collection
-//! and stream byte-size bounds (`Confined`, [`StrictWriter`], [`StrictReader`]), `#![no_std]` +
-//! `alloc` support, and zero `unsafe` code.
+//! and stream byte-size bounds (`Confined`, [`StrictWriter`], [`StrictReader`]), `#![no_std]` and
+//! allocator-free (`no_alloc`) support by default, and zero `unsafe` code.
 //!
 //! # Core traits
 //!
@@ -47,14 +47,15 @@
 //!   writers and readers.
 //! - [`StrictEncode`] and [`StrictDecode`]: canonical binary encoding and decoding for primitives,
 //!   fixed-size `[T; LEN]` arrays (`1 <= LEN <= 65535`), tuples, `Option<T>`,
-//!   [`Confined`](amplify::confined::Confined) collections/strings, [`ConfinedAscii`]
-//!   restricted-charset strings, and user-defined types (via `#[derive(StrictEncode,
-//!   StrictDecode)]` when the `derive` feature is enabled).
+//!   [`Confined`](amplify::confined::Confined) collections/strings (`heapless` or `alloc`),
+//!   restricted-charset ASCII strings (`alloc`), and user-defined types (via
+//!   `#[derive(StrictEncode, StrictDecode)]` when the `derive` feature is enabled).
 //! - [`StrictSerialize`] and [`StrictDeserialize`]: whole-object serialization and deserialization
-//!   over byte buffers and streams (`std` feature) bounded by [`MaxLen`] at the trait
-//!   implementation level (derivable via `#[derive(StrictSerialize, StrictDeserialize)]` with
-//!   `#[strict_type(max_len = ...)]` or `#[strict_encoding(max_len = ...)]`), with trailing-byte
-//!   detection ([`DeserializeError::DataNotEntirelyConsumed`]).
+//!   over slices, [`amplify_io`] streams, `Confined` byte buffers (`alloc`), and `std::io` streams
+//!   (`std`) bounded by [`MaxLen`] at the trait implementation level (derivable via
+//!   `#[derive(StrictSerialize, StrictDeserialize)]` with `#[strict_type(max_len = ...)]` or
+//!   `#[strict_encoding(max_len = ...)]`), with trailing-byte detection
+//!   ([`DeserializeError::DataNotEntirelyConsumed`]).
 //!
 //! ```compile_fail
 //! use strict_encoding::{StrictDecode, StrictReader};
@@ -64,6 +65,7 @@
 //! let _: [u8; 0] = <[u8; 0]>::strict_decode(&mut reader).unwrap();
 //! ```
 
+#[cfg(feature = "alloc")]
 extern crate alloc;
 extern crate core;
 
@@ -83,17 +85,16 @@ mod writer;
 #[cfg(test)]
 pub(crate) mod test;
 
-pub use amplify::ascii::{
-    AsciiChar, AsciiCharset, AsciiError, AsciiStr, AsciiString, FromAsciiError, InvalidAsciiChar,
-};
+pub use amplify::ascii::{AsciiChar, AsciiCharset, AsciiError, AsciiStr, InvalidAsciiChar};
+#[cfg(feature = "alloc")]
+pub use amplify::ascii::{AsciiString, FromAsciiError};
 pub use amplify::astr;
+#[cfg(feature = "alloc")]
 pub use amplify::confined::{ConfinedAscii, ConfinedAsciiError};
 #[cfg(feature = "std")]
-pub use amplify::io::StdIo;
-pub use amplify::io::{
-    ConfinedIoError, ConfinedReader, ConfinedWriter, Cursor, ErrorKind, IoError, NullIo,
-    ReadCounter, WriteCounter,
-};
+pub use amplify_io::StdIo;
+pub use amplify_io::{self, Cursor, ErrorKind, IoError, NullIo, ReadCounter, WriteCounter};
+pub use confined_io::{self, ConfinedIoError, ConfinedReader, ConfinedWriter};
 pub use embedded::DecodeRawLe;
 pub use error::{DecodeError, DeserializeError, SerializeError};
 pub use reader::StrictReader;

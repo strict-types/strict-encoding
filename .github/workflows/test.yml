@@ -30,10 +30,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Test ${{matrix.os}} (all features)
         run: cargo test --workspace --all-features --no-fail-fast
-      - name: Test ${{matrix.os}} (no_std core)
+      - name: Test ${{matrix.os}} (no_std + no_alloc core)
         run: cargo test -p strict_encoding --no-default-features --no-fail-fast
-      - name: Test ${{matrix.os}} (no_std with derive)
+      - name: Test ${{matrix.os}} (no_std + no_alloc with derive)
         run: cargo test -p strict_encoding --no-default-features --features derive --no-fail-fast
+      - name: Test ${{matrix.os}} (no_std + no_alloc with heapless and derive)
+        run: cargo test -p strict_encoding --no-default-features --features heapless,derive --no-fail-fast
+      - name: Test ${{matrix.os}} (no_std + alloc with derive)
+        run: cargo test -p strict_encoding --no-default-features --features alloc,derive --no-fail-fast
   wasm-testing:
     runs-on: ubuntu-latest
     steps:

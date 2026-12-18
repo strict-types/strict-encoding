@@ -41,12 +41,16 @@ jobs:
       - run: cargo check -p strict_encoding --target thumbv7em-none-eabi --no-default-features
       - run: cargo check -p strict_encoding --target thumbv7em-none-eabi
       - run: cargo check -p strict_encoding --target thumbv7em-none-eabi --no-default-features --features derive
+      - run: cargo check -p strict_encoding --target thumbv7em-none-eabi --no-default-features --features heapless,derive
+      - run: cargo check -p strict_encoding --target thumbv7em-none-eabi --no-default-features --features alloc,derive
   features:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         feature:
+          - alloc
+          - heapless
           - std
           - derive
           - all

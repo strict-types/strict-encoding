@@ -13,8 +13,9 @@
 Deterministic and confined binary serialization for [strict types](https://strict-types.org)
 and client-side-validation.
 
-This crate is `no_std`-compatible (requiring `alloc`), forbids `unsafe` code, and provides
-deterministic, platform-independent binary encoding with static size confinement guarantees.
+This crate is `no_std` and `no_alloc` by default (with optional `alloc`, `heapless`, and `std`
+features), forbids `unsafe` code, and provides deterministic, platform-independent binary encoding
+with static size confinement guarantees.
 
 The development of the library is performed by [UBIDECO Labs](https://ubideco.org),
 a part of [InDCS](https://indcs.org).
@@ -60,9 +61,14 @@ binary-only crates can derive `#[derive(StrictEncode, StrictDecode)]` without sp
 
 - `derive` *(enabled by default)*: re-exports `StrictEncode`, `StrictDecode`, `StrictSerialize`,
   and `StrictDeserialize` derive macros from [`strict_encoding_derive`].
-- `std`: enables standard library `std::io::Read` / `std::io::Write` stream and `Stdout` / `Stderr`
-  helpers.
-- `all`: enables `std` and `derive`.
+- `heapless`: enables `StrictEncode` and `StrictDecode` for `Confined` fixed-capacity `heapless`
+  collections (`Vec`, `Deque`, `String`) without requiring an allocator.
+- `alloc`: enables heap-allocated `Confined` collections (`Vec`, `VecDeque`, `BTreeSet`,
+  `BTreeMap`, `String`), `ConfinedAscii`, `Box<T>`, `StrictWriter::in_memory`, and
+  `to_strict_serialized` / `from_strict_serialized`.
+- `std`: enables `alloc` plus standard library `std::io::Read` / `std::io::Write` stream and
+  `Stdout` / `Stderr` helpers.
+- `all`: enables `std`, `alloc`, `heapless`, and `derive`.
 
 ## Contributing
 

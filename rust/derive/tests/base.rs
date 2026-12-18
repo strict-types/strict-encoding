@@ -270,10 +270,7 @@ fn primitive_enums_repr_and_errors() -> common::Result {
     test_encoding_roundtrip::<_, 8>(&Variants::Three, [7])?;
 
     let mut r = StrictReader::in_memory::<8>([3u8]);
-    assert_eq!(
-        Variants::strict_decode(&mut r),
-        Err(DecodeError::EnumTagNotKnown(String::from("Variants"), 3))
-    );
+    assert_eq!(Variants::strict_decode(&mut r), Err(DecodeError::EnumTagNotKnown("Variants", 3)));
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
     #[strict_type(lib = TEST_LIB, tags = repr, into_u8, try_from_u8)]
@@ -290,10 +287,7 @@ fn primitive_enums_repr_and_errors() -> common::Result {
     test_encoding_roundtrip::<_, 8>(&Cls::Three, [3])?;
 
     let mut r = StrictReader::in_memory::<8>([4u8]);
-    assert_eq!(
-        Cls::strict_decode(&mut r),
-        Err(DecodeError::EnumTagNotKnown(String::from("Cls"), 4))
-    );
+    assert_eq!(Cls::strict_decode(&mut r), Err(DecodeError::EnumTagNotKnown("Cls", 4)));
 
     // Non-Copy primitive enum without #[repr(...)] using const expression discriminants
     const BASE: isize = 10;
@@ -348,10 +342,7 @@ fn enum_associated_order_and_custom_tags() -> common::Result {
     // Unassigned gap tag 1 fails with deterministic UnionTagNotKnown
     assert_eq!(
         Assoc::from_strict_serialized(small_vec![1]),
-        Err(strict_encoding::DeserializeError::Decode(DecodeError::UnionTagNotKnown(
-            String::from("Assoc"),
-            1,
-        )))
+        Err(strict_encoding::DeserializeError::Decode(DecodeError::UnionTagNotKnown("Assoc", 1)))
     );
 
     // Generic custom-tagged union with skipped tuple/named fields and full attribute coexistence
@@ -421,7 +412,7 @@ fn enum_associated_order_and_custom_tags() -> common::Result {
     let mut r = StrictReader::in_memory::<8>([0xFFu8]);
     assert_eq!(
         CustomPayload::<u8>::strict_decode(&mut r),
-        Err(DecodeError::UnionTagNotKnown(String::from("GenericPayload"), 0xFF))
+        Err(DecodeError::UnionTagNotKnown("GenericPayload", 0xFF))
     );
 
     Ok(())

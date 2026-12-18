@@ -23,18 +23,27 @@
 
 //! Core strict encoding and decoding traits for deterministic confined binary serialization.
 
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
+#[cfg(feature = "alloc")]
 use core::fmt::Debug;
+#[cfg(feature = "alloc")]
 use core::hash::Hash;
 use core::marker::PhantomData;
+#[cfg(feature = "alloc")]
 use core::mem::size_of;
+#[cfg(feature = "alloc")]
 use core::ops::Deref;
 
-use amplify::confined::{self, Confined, U24MAX};
-use amplify::io::{ConfinedIoError, ErrorKind, IoError};
-#[cfg(feature = "std")]
-use amplify::io::{ConfinedReader, ConfinedWriter, StdIo};
+#[cfg(feature = "alloc")]
+use amplify::confined::Confined;
+use amplify::confined::{self, U24MAX};
 use amplify::num::u24;
+use amplify_io::traits::{Read as IoRead, Write as IoWrite};
+#[cfg(feature = "std")]
+use amplify_io::StdIo;
+use amplify_io::{Cursor, ErrorKind, IoError};
+use confined_io::{ConfinedIoError, ConfinedReader, ConfinedWriter};
 
 use crate::{
     DecodeError, DecodeRawLe, DeserializeError, SerializeError, StrictReader, StrictWriter,
@@ -47,7 +56,8 @@ const U24_MIN: u64 = U16_MAX + 1;
 const U24_MAX: u64 = U24MAX as u64;
 const U32_MIN: u64 = U24_MAX + 1;
 const U32_MAX: u64 = u32::MAX as u64;
-const MAX_PREALLOC_BYTES: usize = 64 * 1024;
+#[cfg(feature = "alloc")]
+pub(crate) const MAX_PREALLOC_BYTES: usize = 64 * 1024;
 
 #[inline]
 const fn len_prefix_bytes<const MAX_LEN: usize>() -> usize {
@@ -126,11 +136,46 @@ impl<T: WriteRaw + ?Sized> WriteRaw for &mut T {
 
 /// Low-level confined byte source used by [`StrictDecode`].
 pub trait ReadRaw {
-    /// Reads exactly `len` bytes (bounded by `MAX_LEN`) from the underlying source.
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError>;
+    /// Fills `buf` with exact bytes (bounded by `MAX_LEN`) from the underlying source.
+    fn read_raw_buf<const MAX_LEN: usize>(&mut self, buf: &mut [u8]) -> Result<(), IoError>;
 
     /// Reads a fixed-size `LEN`-byte array from the underlying source.
-    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError>;
+    #[inline]
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
+        let mut buf = [0u8; LEN];
+        self.read_raw_buf::<LEN>(&mut buf)?;
+        Ok(buf)
+    }
+
+    /// Reads exactly `len` bytes (bounded by `MAX_LEN`) from the underlying source.
+    #[cfg(feature = "alloc")]
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
+        if len > MAX_LEN {
+            return Err(ConfinedIoError::Oversize {
+                count: len,
+                max: MAX_LEN,
+            }
+            .into());
+        }
+        if len <= MAX_PREALLOC_BYTES {
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(len).map_err(|_| IoError::from_kind(ErrorKind::OutOfMemory))?;
+            buf.resize(len, 0);
+            self.read_raw_buf::<MAX_LEN>(&mut buf)?;
+            return Ok(buf);
+        }
+        let mut buf = Vec::new();
+        let mut remaining = len;
+        while remaining > 0 {
+            let chunk = remaining.min(MAX_PREALLOC_BYTES);
+            buf.try_reserve(chunk).map_err(|_| IoError::from_kind(ErrorKind::OutOfMemory))?;
+            let start = buf.len();
+            buf.resize(start + chunk, 0);
+            self.read_raw_buf::<MAX_LEN>(&mut buf[start..])?;
+            remaining -= chunk;
+        }
+        Ok(buf)
+    }
 
     /// Reads a little-endian collection length prefix sized according to `MAX_LEN` (`u8`, `u16`,
     /// `u24`, `u32`, or `u64`) and validates `len <= MAX_LEN`.
@@ -175,13 +220,19 @@ pub trait ReadRaw {
 
 impl<T: ReadRaw + ?Sized> ReadRaw for &mut T {
     #[inline]
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
-        (*self).read_raw::<MAX_LEN>(len)
+    fn read_raw_buf<const MAX_LEN: usize>(&mut self, buf: &mut [u8]) -> Result<(), IoError> {
+        (*self).read_raw_buf::<MAX_LEN>(buf)
     }
 
     #[inline]
     fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
         (*self).read_raw_array::<LEN>()
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
+        (*self).read_raw::<MAX_LEN>(len)
     }
 
     #[inline]
@@ -219,17 +270,17 @@ impl<W: WriteRaw> WriteRaw for CountingWriter<W> {
     }
 }
 
-struct CountingReader<'a, R: ReadRaw + ?Sized> {
-    inner: &'a mut R,
-    bytes_read: usize,
+pub(crate) struct CountingReader<'a, R: ReadRaw + ?Sized> {
+    pub(crate) inner: &'a mut R,
+    pub(crate) bytes_read: usize,
 }
 
 impl<R: ReadRaw + ?Sized> ReadRaw for CountingReader<'_, R> {
     #[inline]
-    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
-        let buf = self.inner.read_raw::<MAX_LEN>(len)?;
+    fn read_raw_buf<const MAX_LEN: usize>(&mut self, buf: &mut [u8]) -> Result<(), IoError> {
+        self.inner.read_raw_buf::<MAX_LEN>(buf)?;
         self.bytes_read = self.bytes_read.saturating_add(buf.len());
-        Ok(buf)
+        Ok(())
     }
 
     #[inline]
@@ -237,6 +288,14 @@ impl<R: ReadRaw + ?Sized> ReadRaw for CountingReader<'_, R> {
         let arr = self.inner.read_raw_array::<LEN>()?;
         self.bytes_read = self.bytes_read.saturating_add(LEN);
         Ok(arr)
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
+        let buf = self.inner.read_raw::<MAX_LEN>(len)?;
+        self.bytes_read = self.bytes_read.saturating_add(buf.len());
+        Ok(buf)
     }
 
     #[inline]
@@ -325,10 +384,33 @@ pub trait StrictDecode: Sized {
     fn strict_decode_array<const LEN: usize>(
         reader: &mut impl ReadRaw,
     ) -> Result<[Self; LEN], DecodeError> {
-        let vec = Self::strict_decode_vec::<LEN>(reader, LEN)?;
-        Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()))
+        #[cfg(feature = "alloc")]
+        {
+            let vec = Self::strict_decode_vec::<LEN>(reader, LEN)?;
+            Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()))
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            let mut slots: [Option<Self>; LEN] = [const { None }; LEN];
+            let mut counting = CountingReader {
+                inner: reader,
+                bytes_read: 0,
+            };
+            for slot in &mut slots {
+                let before = counting.bytes_read;
+                let item = Self::strict_decode(&mut counting)?;
+                if counting.bytes_read == before {
+                    return Err(DecodeError::DataIntegrityError(
+                        "zero-sized wire element is not allowed in variable-length collections",
+                    ));
+                }
+                *slot = Some(item);
+            }
+            Ok(slots.map(|slot| slot.unwrap_or_else(|| unreachable!())))
+        }
     }
 
+    #[cfg(feature = "alloc")]
     #[doc(hidden)]
     #[inline]
     fn strict_decode_vec<const MAX_LEN: usize>(
@@ -357,9 +439,9 @@ pub trait StrictDecode: Sized {
             let before = counting.bytes_read;
             let item = Self::strict_decode(&mut counting)?;
             if counting.bytes_read == before {
-                return Err(DecodeError::DataIntegrityError(s!("zero-sized wire element is not \
-                                                               allowed in variable-length \
-                                                               collections")));
+                return Err(DecodeError::DataIntegrityError(
+                    "zero-sized wire element is not allowed in variable-length collections",
+                ));
             }
             if elem_size > MAX_PREALLOC_BYTES && col.len() == col.capacity() {
                 col.try_reserve(1)
@@ -392,6 +474,42 @@ mod sealed {
     pub trait Sealed {}
 }
 
+#[cfg(not(feature = "alloc"))]
+#[inline]
+fn map_serialize_io_err<const MAX: usize>(err: IoError) -> SerializeError {
+    if err == IoError::from(ConfinedIoError::Oversize { count: 1, max: 0 }) {
+        return SerializeError::Confinement(confined::Error::Oversize {
+            len: MAX.saturating_add(1),
+            max_len: MAX,
+        });
+    }
+    SerializeError::from(err)
+}
+
+#[cfg(feature = "alloc")]
+#[inline]
+fn map_serialize_io_err<const MAX: usize>(err: IoError) -> SerializeError {
+    SerializeError::from(err)
+}
+
+#[cfg(not(feature = "alloc"))]
+#[inline]
+fn map_decode_max_err<const MAX: usize>(err: DecodeError) -> DecodeError {
+    match err {
+        DecodeError::Confinement(confined::Error::Oversize { len, max_len: 0 }) => {
+            DecodeError::Confinement(confined::Error::Oversize {
+                len: len.max(MAX.saturating_add(1)),
+                max_len: MAX,
+            })
+        }
+        other => other,
+    }
+}
+
+#[cfg(feature = "alloc")]
+#[inline]
+fn map_decode_max_err<const MAX: usize>(err: DecodeError) -> DecodeError { err }
+
 /// Type-level maximum byte-length marker (`0..=MAX`) used as [`StrictSerialize::MaxLen`].
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default)]
 pub struct MaxLen<const MAX: usize>;
@@ -404,13 +522,14 @@ impl<const MAX: usize> MaxLen<MAX> {
 }
 
 /// Sealed trait implemented exclusively by [`MaxLen`] to bind a compile-time `MAX` byte bound to
-/// [`Confined`] buffers and confined streams for [`StrictSerialize`] and [`StrictDeserialize`].
+/// buffers and confined streams for [`StrictSerialize`] and [`StrictDeserialize`].
 pub trait StrictMaxLen: sealed::Sealed {
     /// Maximum serialized byte length.
     const MAX_LEN: usize;
 
     /// Confined in-memory byte vector bounded to `0..=Self::MAX_LEN` bytes
     /// (`Confined<Vec<u8>, 0, MAX>`).
+    #[cfg(feature = "alloc")]
     type ConfinedBytes: AsRef<[u8]>
         + Deref<Target = Vec<u8>>
         + Clone
@@ -426,6 +545,19 @@ pub trait StrictMaxLen: sealed::Sealed {
     fn serialized_len<T: StrictEncode + ?Sized>(val: &T) -> Result<usize, SerializeError>;
 
     #[doc(hidden)]
+    fn serialize_to_slice<T: StrictEncode + ?Sized>(
+        val: &T,
+        buf: &mut [u8],
+    ) -> Result<usize, SerializeError>;
+
+    #[doc(hidden)]
+    fn serialize_io<T: StrictEncode + ?Sized>(
+        val: &T,
+        write: impl IoWrite,
+    ) -> Result<usize, SerializeError>;
+
+    #[cfg(feature = "alloc")]
+    #[doc(hidden)]
     fn to_serialized<T: StrictEncode + ?Sized>(
         val: &T,
     ) -> Result<Self::ConfinedBytes, SerializeError>;
@@ -438,6 +570,13 @@ pub trait StrictMaxLen: sealed::Sealed {
     ) -> Result<(), SerializeError>;
 
     #[doc(hidden)]
+    fn from_serialized_slice<T: StrictDecode>(data: &[u8]) -> Result<T, DeserializeError>;
+
+    #[doc(hidden)]
+    fn deserialize_io<T: StrictDecode>(read: impl IoRead) -> Result<T, DeserializeError>;
+
+    #[cfg(feature = "alloc")]
+    #[doc(hidden)]
     fn from_serialized<T: StrictDecode>(data: Self::ConfinedBytes) -> Result<T, DeserializeError>;
 
     #[cfg(feature = "std")]
@@ -448,6 +587,7 @@ pub trait StrictMaxLen: sealed::Sealed {
 
 impl<const MAX: usize> StrictMaxLen for MaxLen<MAX> {
     const MAX_LEN: usize = MAX;
+    #[cfg(feature = "alloc")]
     type ConfinedBytes = Confined<Vec<u8>, 0, MAX>;
 
     #[inline]
@@ -459,9 +599,35 @@ impl<const MAX: usize> StrictMaxLen for MaxLen<MAX> {
             );
         }
         let counter = StrictWriter::counter::<MAX>();
-        Ok(val.strict_encode(counter)?.unbox().count())
+        let writer = val.strict_encode(counter).map_err(map_serialize_io_err::<MAX>)?;
+        Ok(writer.unbox().count())
     }
 
+    #[inline]
+    fn serialize_to_slice<T: StrictEncode + ?Sized>(
+        val: &T,
+        buf: &mut [u8],
+    ) -> Result<usize, SerializeError> {
+        Self::serialize_io(val, Cursor::new(buf))
+    }
+
+    #[inline]
+    fn serialize_io<T: StrictEncode + ?Sized>(
+        val: &T,
+        write: impl IoWrite,
+    ) -> Result<usize, SerializeError> {
+        const {
+            assert!(
+                (MAX as u128) <= (u64::MAX as u128),
+                "confined serialization larger than u64::MAX must not exist"
+            );
+        }
+        let writer = ConfinedWriter::<_, 0, MAX>::new(write);
+        let writer = val.strict_encode(writer).map_err(map_serialize_io_err::<MAX>)?;
+        Ok(writer.count())
+    }
+
+    #[cfg(feature = "alloc")]
     #[inline]
     fn to_serialized<T: StrictEncode + ?Sized>(
         val: &T,
@@ -482,29 +648,26 @@ impl<const MAX: usize> StrictMaxLen for MaxLen<MAX> {
         val: &T,
         write: impl std::io::Write,
     ) -> Result<(), SerializeError> {
-        const {
-            assert!(
-                (MAX as u128) <= (u64::MAX as u128),
-                "confined serialization larger than u64::MAX must not exist"
-            );
-        }
-        let writer = ConfinedWriter::<_, 0, MAX>::new(StdIo::new(write));
-        val.strict_write(writer)?;
-        Ok(())
+        Self::serialize_io(val, StdIo::new(write)).map(|_| ())
     }
 
     #[inline]
-    fn from_serialized<T: StrictDecode>(
-        ast_data: Confined<Vec<u8>, 0, MAX>,
-    ) -> Result<T, DeserializeError> {
+    fn from_serialized_slice<T: StrictDecode>(data: &[u8]) -> Result<T, DeserializeError> {
         const {
             assert!(
                 (MAX as u128) <= (u64::MAX as u128),
                 "confined serialization larger than u64::MAX must not exist"
             );
         }
-        let mut reader = StrictReader::in_memory::<MAX>(ast_data);
-        let me = T::strict_decode(&mut reader)?;
+        if data.len() > MAX {
+            return Err(DecodeError::Confinement(confined::Error::Oversize {
+                len: data.len(),
+                max_len: MAX,
+            })
+            .into());
+        }
+        let mut reader = StrictReader::in_memory::<MAX>(data);
+        let me = T::strict_decode(&mut reader).map_err(map_decode_max_err::<MAX>)?;
         let cursor = reader.into_cursor();
         if !cursor.is_eof() {
             return Err(DeserializeError::DataNotEntirelyConsumed);
@@ -512,29 +675,43 @@ impl<const MAX: usize> StrictMaxLen for MaxLen<MAX> {
         Ok(me)
     }
 
-    #[cfg(feature = "std")]
     #[inline]
-    fn deserialize_stream<T: StrictDecode>(
-        mut read: impl std::io::Read,
-    ) -> Result<T, DeserializeError> {
+    fn deserialize_io<T: StrictDecode>(mut read: impl IoRead) -> Result<T, DeserializeError> {
         const {
             assert!(
                 (MAX as u128) <= (u64::MAX as u128),
                 "confined serialization larger than u64::MAX must not exist"
             );
         }
-        let reader = ConfinedReader::<_, 0, MAX>::new(StdIo::new(&mut read));
-        let me = T::strict_read(reader)?;
+        let reader = ConfinedReader::<_, 0, MAX>::new(&mut read);
+        let me = T::strict_read(reader).map_err(map_decode_max_err::<MAX>)?;
         match read.read_exact(&mut [0u8; 1]) {
-            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => Ok(me),
+            Err(err) if err.kind() == ErrorKind::UnexpectedEof => Ok(me),
             Err(err) => Err(err.into()),
             Ok(()) => Err(DeserializeError::DataNotEntirelyConsumed),
         }
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn from_serialized<T: StrictDecode>(
+        ast_data: Confined<Vec<u8>, 0, MAX>,
+    ) -> Result<T, DeserializeError> {
+        Self::from_serialized_slice(ast_data.as_slice())
+    }
+
+    #[cfg(feature = "std")]
+    #[inline]
+    fn deserialize_stream<T: StrictDecode>(
+        read: impl std::io::Read,
+    ) -> Result<T, DeserializeError> {
+        Self::deserialize_io(StdIo::new(read))
     }
 }
 
 /// Type alias for the confined byte buffer produced by [`StrictSerialize::to_strict_serialized`]
 /// and accepted by [`StrictDeserialize::from_strict_serialized`].
+#[cfg(feature = "alloc")]
 pub type SerializedBytes<T> = <<T as StrictSerialize>::MaxLen as StrictMaxLen>::ConfinedBytes;
 
 /// Whole-object confined serialization into byte buffers or streams bounded by [`Self::MaxLen`].
@@ -565,8 +742,14 @@ pub type SerializedBytes<T> = <<T as StrictSerialize>::MaxLen as StrictMaxLen>::
 /// impl StrictDeserialize for Header {}
 ///
 /// let hdr = Header(0x0102, 0x7F);
+/// let mut buf = [0u8; 16];
+/// let n = hdr.strict_serialize_to_slice(&mut buf).unwrap();
+/// assert_eq!(Header::from_strict_serialized_slice(&buf[..n]).unwrap(), hdr);
+/// # #[cfg(feature = "alloc")]
+/// # {
 /// let raw = hdr.to_strict_serialized().unwrap();
 /// assert_eq!(Header::from_strict_serialized(raw).unwrap(), hdr);
+/// # }
 /// ```
 pub trait StrictSerialize: StrictEncode {
     /// Maximum serialized byte length marker ([`MaxLen`]).
@@ -579,7 +762,22 @@ pub trait StrictSerialize: StrictEncode {
         <Self::MaxLen as StrictMaxLen>::serialized_len(self)
     }
 
+    /// Serializes `self` into `buf`, enforcing [`Self::MaxLen`] and returning the number of bytes
+    /// written.
+    #[inline]
+    fn strict_serialize_to_slice(&self, buf: &mut [u8]) -> Result<usize, SerializeError> {
+        <Self::MaxLen as StrictMaxLen>::serialize_to_slice(self, buf)
+    }
+
+    /// Serializes `self` into an [`amplify_io::traits::Write`] stream, enforcing [`Self::MaxLen`]
+    /// and returning the number of bytes written.
+    #[inline]
+    fn strict_serialize_io(&self, write: impl IoWrite) -> Result<usize, SerializeError> {
+        <Self::MaxLen as StrictMaxLen>::serialize_io(self, write)
+    }
+
     /// Serializes `self` into an in-memory [`Confined`] byte vector bounded by [`Self::MaxLen`].
+    #[cfg(feature = "alloc")]
     #[inline]
     fn to_strict_serialized(
         &self,
@@ -616,9 +814,24 @@ pub trait StrictSerialize: StrictEncode {
 /// impl StrictDeserialize for MissingSerialize {}
 /// ```
 pub trait StrictDeserialize: StrictSerialize + StrictDecode {
+    /// Deserializes `Self` from a byte slice bounded by [`StrictSerialize::MaxLen`], rejecting
+    /// trailing bytes with [`DeserializeError::DataNotEntirelyConsumed`].
+    #[inline]
+    fn from_strict_serialized_slice(data: &[u8]) -> Result<Self, DeserializeError> {
+        <Self::MaxLen as StrictMaxLen>::from_serialized_slice(data)
+    }
+
+    /// Deserializes `Self` from an [`amplify_io::traits::Read`] stream within
+    /// [`StrictSerialize::MaxLen`] bytes, verifying the stream reaches EOF immediately afterward.
+    #[inline]
+    fn strict_deserialize_io(read: impl IoRead) -> Result<Self, DeserializeError> {
+        <Self::MaxLen as StrictMaxLen>::deserialize_io(read)
+    }
+
     /// Deserializes `Self` from an in-memory [`Confined`] byte vector bounded by
     /// [`StrictSerialize::MaxLen`], rejecting trailing bytes with
     /// [`DeserializeError::DataNotEntirelyConsumed`].
+    #[cfg(feature = "alloc")]
     #[inline]
     fn from_strict_serialized(
         ast_data: <Self::MaxLen as StrictMaxLen>::ConfinedBytes,

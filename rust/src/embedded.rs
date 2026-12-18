@@ -21,23 +21,35 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
+#[cfg(feature = "alloc")]
 use alloc::boxed::Box;
+#[cfg(feature = "alloc")]
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+#[cfg(feature = "alloc")]
 use alloc::string::String;
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
+#[cfg(feature = "alloc")]
 use core::cmp::Ordering;
 use core::num::{NonZeroU128, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU8};
 
+#[cfg(feature = "alloc")]
 use amplify::ascii::{AsciiCharset, AsciiString};
+#[cfg(feature = "heapless")]
+use amplify::confined::heapless;
+#[cfg(any(feature = "alloc", feature = "heapless"))]
 use amplify::confined::{self, Confined};
-use amplify::io::ConfinedIoError;
 use amplify::num::{
     i1024, i256, i512, u1, u1024, u2, u24, u256, u3, u4, u40, u48, u5, u512, u56, u6, u7,
 };
 use amplify::{Array, Wrapper};
+use confined_io::ConfinedIoError;
 
+#[cfg(feature = "heapless")]
+use crate::traits::CountingReader;
 use crate::{DecodeError, IoError, ReadRaw, StrictDecode, StrictEncode, WriteRaw};
 
+#[cfg(any(feature = "alloc", feature = "heapless"))]
 #[inline]
 fn read_confined_len<const MIN_LEN: usize, const MAX_LEN: usize>(
     reader: &mut (impl ReadRaw + ?Sized),
@@ -53,6 +65,7 @@ fn read_confined_len<const MIN_LEN: usize, const MAX_LEN: usize>(
     Ok(len)
 }
 
+#[cfg(any(feature = "alloc", feature = "heapless"))]
 #[inline]
 fn write_bytes<W: WriteRaw, const MAX_LEN: usize>(
     mut writer: W,
@@ -102,7 +115,7 @@ macro_rules! encode_subbyte_uint {
             fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
                 match reader.read_raw_array::<1>()?[0] {
                     v @ 0..=$max => Ok(<$ty>::with(v)),
-                    v => Err(DecodeError::EnumTagNotKnown(s!($name), v)),
+                    v => Err(DecodeError::EnumTagNotKnown($name, v)),
                 }
             }
         }
@@ -159,14 +172,22 @@ impl StrictDecode for u8 {
     fn strict_decode_array<const LEN: usize>(
         reader: &mut impl ReadRaw,
     ) -> Result<[Self; LEN], DecodeError> {
-        if LEN <= 4096 {
+        #[cfg(feature = "alloc")]
+        {
+            if LEN <= 4096 {
+                reader.read_raw_array::<LEN>().map_err(DecodeError::from)
+            } else {
+                let vec = reader.read_raw::<LEN>(LEN)?;
+                Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()))
+            }
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
             reader.read_raw_array::<LEN>().map_err(DecodeError::from)
-        } else {
-            let vec = reader.read_raw::<LEN>(LEN)?;
-            Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()))
         }
     }
 
+    #[cfg(feature = "alloc")]
     #[inline]
     fn strict_decode_vec<const MAX_LEN: usize>(
         reader: &mut impl ReadRaw,
@@ -255,6 +276,7 @@ encode_nonzero!(NonZeroU32, u32);
 encode_nonzero!(NonZeroU64, u64);
 encode_nonzero!(NonZeroU128, u128);
 
+#[cfg(feature = "alloc")]
 impl<T: StrictEncode + ?Sized> StrictEncode for Box<T> {
     #[inline]
     fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
@@ -262,6 +284,7 @@ impl<T: StrictEncode + ?Sized> StrictEncode for Box<T> {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<T: StrictDecode> StrictDecode for Box<T> {
     #[inline]
     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
@@ -291,7 +314,7 @@ impl<T: StrictDecode> StrictDecode for Option<T> {
         match u8::strict_decode(reader)? {
             0 => Ok(None),
             1 => T::strict_decode(reader).map(Some),
-            wrong => Err(DecodeError::UnionTagNotKnown(s!("Option"), wrong)),
+            wrong => Err(DecodeError::UnionTagNotKnown("Option", wrong)),
         }
     }
 }
@@ -381,6 +404,7 @@ impl<T: StrictDecode, const LEN: usize, const REVERSE_STR: bool> StrictDecode
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<const MIN_LEN: usize, const MAX_LEN: usize> StrictEncode
     for Confined<String, MIN_LEN, MAX_LEN>
 {
@@ -390,6 +414,7 @@ impl<const MIN_LEN: usize, const MAX_LEN: usize> StrictEncode
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<const MIN_LEN: usize, const MAX_LEN: usize> StrictDecode
     for Confined<String, MIN_LEN, MAX_LEN>
 {
@@ -402,6 +427,7 @@ impl<const MIN_LEN: usize, const MAX_LEN: usize> StrictDecode
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<C: AsciiCharset, Rest: AsciiCharset, const MIN_LEN: usize, const MAX_LEN: usize> StrictEncode
     for Confined<AsciiString<C, Rest>, MIN_LEN, MAX_LEN>
 {
@@ -411,6 +437,7 @@ impl<C: AsciiCharset, Rest: AsciiCharset, const MIN_LEN: usize, const MAX_LEN: u
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<C: AsciiCharset, Rest: AsciiCharset, const MIN_LEN: usize, const MAX_LEN: usize> StrictDecode
     for Confined<AsciiString<C, Rest>, MIN_LEN, MAX_LEN>
 {
@@ -423,6 +450,7 @@ impl<C: AsciiCharset, Rest: AsciiCharset, const MIN_LEN: usize, const MAX_LEN: u
     }
 }
 
+#[cfg(feature = "alloc")]
 macro_rules! impl_confined_list {
     ($col:ident, $encode_body:expr) => {
         impl<T: StrictEncode, const MIN_LEN: usize, const MAX_LEN: usize> StrictEncode
@@ -447,16 +475,19 @@ macro_rules! impl_confined_list {
     };
 }
 
+#[cfg(feature = "alloc")]
 impl_confined_list!(Vec, |col: &Confined<Vec<T>, MIN_LEN, MAX_LEN>, writer: W| {
     T::strict_encode_slice::<W, MAX_LEN>(col.as_slice(), writer)
 });
 
+#[cfg(feature = "alloc")]
 impl_confined_list!(VecDeque, |col: &Confined<VecDeque<T>, MIN_LEN, MAX_LEN>, mut writer: W| {
     let (front, back) = col.as_slices();
     writer = T::strict_encode_slice::<W, MAX_LEN>(front, writer)?;
     T::strict_encode_slice::<W, MAX_LEN>(back, writer)
 });
 
+#[cfg(feature = "alloc")]
 impl<T: StrictEncode + Ord, const MIN_LEN: usize, const MAX_LEN: usize> StrictEncode
     for Confined<BTreeSet<T>, MIN_LEN, MAX_LEN>
 {
@@ -470,6 +501,7 @@ impl<T: StrictEncode + Ord, const MIN_LEN: usize, const MAX_LEN: usize> StrictEn
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<T: StrictDecode + Ord, const MIN_LEN: usize, const MAX_LEN: usize> StrictDecode
     for Confined<BTreeSet<T>, MIN_LEN, MAX_LEN>
 {
@@ -491,6 +523,7 @@ impl<T: StrictDecode + Ord, const MIN_LEN: usize, const MAX_LEN: usize> StrictDe
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<K: StrictEncode + Ord, V: StrictEncode, const MIN_LEN: usize, const MAX_LEN: usize>
     StrictEncode for Confined<BTreeMap<K, V>, MIN_LEN, MAX_LEN>
 {
@@ -505,6 +538,7 @@ impl<K: StrictEncode + Ord, V: StrictEncode, const MIN_LEN: usize, const MAX_LEN
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<K: StrictDecode + Ord, V: StrictDecode, const MIN_LEN: usize, const MAX_LEN: usize>
     StrictDecode for Confined<BTreeMap<K, V>, MIN_LEN, MAX_LEN>
 {
@@ -524,5 +558,124 @@ impl<K: StrictDecode + Ord, V: StrictDecode, const MIN_LEN: usize, const MAX_LEN
             col.insert(key, val);
         }
         Confined::try_from(col).map_err(DecodeError::from)
+    }
+}
+
+#[cfg(feature = "heapless")]
+impl<
+        T: StrictEncode,
+        const CAP: usize,
+        L: heapless::LenType,
+        const MIN_LEN: usize,
+        const MAX_LEN: usize,
+    > StrictEncode for Confined<heapless::Vec<T, CAP, L>, MIN_LEN, MAX_LEN>
+{
+    #[inline]
+    fn strict_encode<W: WriteRaw>(&self, mut writer: W) -> Result<W, IoError> {
+        writer.write_raw_len::<MAX_LEN>(self.len())?;
+        T::strict_encode_slice::<W, MAX_LEN>(self.as_slice(), writer)
+    }
+}
+
+#[cfg(feature = "heapless")]
+impl<
+        T: StrictDecode,
+        const CAP: usize,
+        L: heapless::LenType,
+        const MIN_LEN: usize,
+        const MAX_LEN: usize,
+    > StrictDecode for Confined<heapless::Vec<T, CAP, L>, MIN_LEN, MAX_LEN>
+{
+    fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+        let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
+        let mut col = heapless::Vec::<T, CAP, L>::new();
+        let mut counting = CountingReader {
+            inner: reader,
+            bytes_read: 0,
+        };
+        for _ in 0..len {
+            let before = counting.bytes_read;
+            let item = T::strict_decode(&mut counting)?;
+            if counting.bytes_read == before {
+                return Err(DecodeError::DataIntegrityError(
+                    "zero-sized wire element is not allowed in variable-length collections",
+                ));
+            }
+            let cur_len = col.len();
+            col.push(item).map_err(|_| {
+                DecodeError::Confinement(confined::Error::CapacityExceeded { len: cur_len })
+            })?;
+        }
+        Confined::try_from(col).map_err(DecodeError::from)
+    }
+}
+
+#[cfg(feature = "heapless")]
+impl<T: StrictEncode, const CAP: usize, const MIN_LEN: usize, const MAX_LEN: usize> StrictEncode
+    for Confined<heapless::Deque<T, CAP>, MIN_LEN, MAX_LEN>
+{
+    #[inline]
+    fn strict_encode<W: WriteRaw>(&self, mut writer: W) -> Result<W, IoError> {
+        writer.write_raw_len::<MAX_LEN>(self.len())?;
+        let (front, back) = self.as_slices();
+        writer = T::strict_encode_slice::<W, MAX_LEN>(front, writer)?;
+        T::strict_encode_slice::<W, MAX_LEN>(back, writer)
+    }
+}
+
+#[cfg(feature = "heapless")]
+impl<T: StrictDecode, const CAP: usize, const MIN_LEN: usize, const MAX_LEN: usize> StrictDecode
+    for Confined<heapless::Deque<T, CAP>, MIN_LEN, MAX_LEN>
+{
+    fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+        let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
+        let mut col = heapless::Deque::<T, CAP>::new();
+        let mut counting = CountingReader {
+            inner: reader,
+            bytes_read: 0,
+        };
+        for _ in 0..len {
+            let before = counting.bytes_read;
+            let item = T::strict_decode(&mut counting)?;
+            if counting.bytes_read == before {
+                return Err(DecodeError::DataIntegrityError(
+                    "zero-sized wire element is not allowed in variable-length collections",
+                ));
+            }
+            let cur_len = col.len();
+            col.push_back(item).map_err(|_| {
+                DecodeError::Confinement(confined::Error::CapacityExceeded { len: cur_len })
+            })?;
+        }
+        Confined::try_from(col).map_err(DecodeError::from)
+    }
+}
+
+#[cfg(feature = "heapless")]
+impl<const CAP: usize, L: heapless::LenType, const MIN_LEN: usize, const MAX_LEN: usize>
+    StrictEncode for Confined<heapless::String<CAP, L>, MIN_LEN, MAX_LEN>
+{
+    #[inline]
+    fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
+        write_bytes::<W, MAX_LEN>(writer, self.as_bytes())
+    }
+}
+
+#[cfg(feature = "heapless")]
+impl<const CAP: usize, L: heapless::LenType, const MIN_LEN: usize, const MAX_LEN: usize>
+    StrictDecode for Confined<heapless::String<CAP, L>, MIN_LEN, MAX_LEN>
+{
+    fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+        let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
+        let mut bytes = heapless::Vec::<u8, CAP, L>::new();
+        bytes
+            .resize_default(len)
+            .map_err(|_| DecodeError::Confinement(confined::Error::CapacityExceeded { len: 0 }))?;
+        reader.read_raw_buf::<MAX_LEN>(&mut bytes)?;
+        let s_ref = core::str::from_utf8(&bytes)?;
+        let mut s = heapless::String::<CAP, L>::new();
+        s.push_str(s_ref)
+            .map_err(|_| DecodeError::Confinement(confined::Error::CapacityExceeded { len: 0 }))?;
+        Confined::try_from(s).map_err(DecodeError::from)
     }
 }

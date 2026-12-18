@@ -38,11 +38,11 @@ types in deterministic, confined binary formats.
 Starting with v3.0, binary serialization, file persistence, and type-system introspection are
 cleanly separated:
 
-* **`strict_encoding`** (this repository): pure `no_std`-compatible (requiring `alloc`),
-  `unsafe`-forbidden deterministic and confined binary serialization (`StrictEncode`,
-  `StrictDecode`, `StrictSerialize`, `StrictDeserialize`, `MaxLen`, `StrictWriter`, `StrictReader`,
-  `WriteRaw`, `ReadRaw`, and `#[derive(StrictEncode, StrictDecode, StrictSerialize,
-  StrictDeserialize)]`) with zero type-system AST or `serde` dependencies.
+* **`strict_encoding`** (this repository): pure `no_std` and `no_alloc` (with optional `alloc`,
+  `heapless`, and `std` features), `unsafe`-forbidden deterministic and confined binary
+  serialization (`StrictEncode`, `StrictDecode`, `StrictSerialize`, `StrictDeserialize`, `MaxLen`,
+  `StrictWriter`, `StrictReader`, `WriteRaw`, `ReadRaw`, and `#[derive(StrictEncode, StrictDecode,
+  StrictSerialize, StrictDeserialize)]`) with zero type-system AST or `serde` dependencies.
 * **[`strict_files`](https://github.com/strict-types/strict-files)**: confined atomic file
   serialization and deserialization (`StrictFileSave`, `StrictFileLoad`) built on top of
   `strict_encoding`.

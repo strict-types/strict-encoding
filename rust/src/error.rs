@@ -21,14 +21,35 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use alloc::string::{FromUtf8Error, String};
+#[cfg(feature = "alloc")]
+use alloc::string::{FromUtf8Error, String, ToString};
+use core::error::Error as CoreError;
+use core::str::Utf8Error;
 
 use amplify::ascii::AsciiError;
 use amplify::confined;
-use amplify::io::{ConfinedIoError, IoError, UnfinishedIoError};
+use amplify_io::IoError;
+use confined_io::{ConfinedIoError, UnfinishedIoError};
+
+#[inline]
+pub(crate) fn confined_from_io_error(err: &IoError) -> Option<confined::Error> {
+    if let Some(cie) = ConfinedIoError::from_amplify_error(err) {
+        return Some(cie.into());
+    }
+    #[cfg(not(feature = "alloc"))]
+    {
+        if *err == IoError::from(ConfinedIoError::Oversize { count: 1, max: 0 }) {
+            return Some(confined::Error::Oversize { len: 1, max_len: 0 });
+        }
+        if *err == IoError::from(ConfinedIoError::Undersize { count: 0, min: 1 }) {
+            return Some(confined::Error::Undersize { len: 0, min_len: 1 });
+        }
+    }
+    None
+}
 
 /// Errors occurring during strict binary decoding ([`crate::StrictDecode`]).
-#[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
+#[derive(Clone, Eq, PartialEq, Debug, Display, From)]
 #[display(doc_comments)]
 pub enum DecodeError {
     /// I/O error while reading from the underlying byte source.
@@ -47,7 +68,7 @@ pub enum DecodeError {
 
     /// string data are not in valid UTF-8 encoding.\nDetails: {0}
     #[from]
-    Utf8(FromUtf8Error),
+    Utf8(Utf8Error),
 
     /// string data are not in valid ASCII or restricted charset encoding.\nDetails: {0}
     #[from]
@@ -61,11 +82,11 @@ pub enum DecodeError {
 
     /// unsupported value `{1}` for enum `{0}` encountered during decode
     /// operation
-    EnumTagNotKnown(String, u8),
+    EnumTagNotKnown(&'static str, u8),
 
     /// unsupported value `{1}` for union `{0}` encountered during decode
     /// operation
-    UnionTagNotKnown(String, u8),
+    UnionTagNotKnown(&'static str, u8),
 
     /// encoded values are not deterministically ordered within a set
     BrokenSetOrder,
@@ -74,24 +95,37 @@ pub enum DecodeError {
     BrokenMapOrder,
 
     /// data integrity problem during strict decoding operation.\nDetails: {0}
-    DataIntegrityError(String),
+    DataIntegrityError(&'static str),
+}
+
+impl CoreError for DecodeError {
+    fn source(&self) -> Option<&(dyn CoreError + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::Confinement(err) => Some(err),
+            Self::Utf8(err) => Some(err),
+            Self::Ascii(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<DecodeError> for String {
+    #[inline]
+    fn from(err: DecodeError) -> Self { err.to_string() }
+}
+
+#[cfg(feature = "alloc")]
+impl From<FromUtf8Error> for DecodeError {
+    #[inline]
+    fn from(err: FromUtf8Error) -> Self { Self::Utf8(err.utf8_error()) }
 }
 
 impl From<IoError> for DecodeError {
     fn from(err: IoError) -> Self {
-        match ConfinedIoError::from_amplify_error(&err) {
-            Some(ConfinedIoError::Oversize { count, max }) => {
-                Self::Confinement(confined::Error::Oversize {
-                    len: count,
-                    max_len: max,
-                })
-            }
-            Some(ConfinedIoError::Undersize { count, min }) => {
-                Self::Confinement(confined::Error::Undersize {
-                    len: count,
-                    min_len: min,
-                })
-            }
+        match confined_from_io_error(&err) {
+            Some(confined_err) => Self::Confinement(confined_err),
             None => Self::Io(err),
         }
     }
@@ -103,7 +137,7 @@ impl From<std::io::Error> for DecodeError {
 }
 
 /// Errors occurring during strict binary serialization ([`crate::StrictSerialize`]).
-#[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
+#[derive(Clone, Eq, PartialEq, Debug, Display, From)]
 #[display(doc_comments)]
 pub enum SerializeError {
     /// I/O error while writing to the underlying byte sink.
@@ -115,21 +149,25 @@ pub enum SerializeError {
     Confinement(confined::Error),
 }
 
+impl CoreError for SerializeError {
+    fn source(&self) -> Option<&(dyn CoreError + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::Confinement(err) => Some(err),
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<SerializeError> for String {
+    #[inline]
+    fn from(err: SerializeError) -> Self { err.to_string() }
+}
+
 impl From<IoError> for SerializeError {
     fn from(err: IoError) -> Self {
-        match ConfinedIoError::from_amplify_error(&err) {
-            Some(ConfinedIoError::Oversize { count, max }) => {
-                Self::Confinement(confined::Error::Oversize {
-                    len: count,
-                    max_len: max,
-                })
-            }
-            Some(ConfinedIoError::Undersize { count, min }) => {
-                Self::Confinement(confined::Error::Undersize {
-                    len: count,
-                    min_len: min,
-                })
-            }
+        match confined_from_io_error(&err) {
+            Some(confined_err) => Self::Confinement(confined_err),
             None => Self::Io(err),
         }
     }
@@ -145,7 +183,7 @@ impl<S> From<UnfinishedIoError<S>> for SerializeError {
 }
 
 /// Errors occurring during whole-object strict deserialization ([`crate::StrictDeserialize`]).
-#[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
+#[derive(Clone, Eq, PartialEq, Debug, Display, From)]
 #[display(doc_comments)]
 pub enum DeserializeError {
     /// Decoding failure while reading the value.
@@ -157,4 +195,19 @@ pub enum DeserializeError {
 
     /// data are not entirely consumed during strict deserialize operation
     DataNotEntirelyConsumed,
+}
+
+impl CoreError for DeserializeError {
+    fn source(&self) -> Option<&(dyn CoreError + 'static)> {
+        match self {
+            Self::Decode(err) => Some(err),
+            Self::DataNotEntirelyConsumed => None,
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<DeserializeError> for String {
+    #[inline]
+    fn from(err: DeserializeError) -> Self { err.to_string() }
 }

@@ -21,65 +21,57 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-use alloc::vec::Vec;
 use core::fmt::Debug;
 
 use crate::{StrictDecode, StrictEncode, StrictReader, StrictWriter};
 
-pub fn encode<T: StrictEncode + Debug + Eq>(val: &T) -> Vec<u8> {
-    const MAX: usize = u16::MAX as usize;
+const BUF_MAX: usize = 4096;
 
-    let ast_data = StrictWriter::in_memory::<MAX>();
-    val.strict_encode(ast_data).unwrap().unbox().into_confined().unwrap().release()
+pub fn encode_buf<T: StrictEncode>(val: &T) -> ([u8; BUF_MAX], usize) {
+    let writer = StrictWriter::buffer::<BUF_MAX>();
+    let confined = val.strict_encode(writer).unwrap().unbox();
+    let len = confined.count();
+    let buf = confined.release().into_inner();
+    (buf, len)
 }
 
-pub fn decode<T: StrictDecode + Debug + Eq>(data: impl AsRef<[u8]>) -> T {
-    const MAX: usize = u16::MAX as usize;
-
-    let mut reader = StrictReader::in_memory::<MAX>(data);
-    let val2 = T::strict_decode(&mut reader).unwrap();
+pub fn decode_buf<T: StrictDecode>(data: impl AsRef<[u8]>) -> T {
+    let mut reader = StrictReader::in_memory::<BUF_MAX>(data);
+    let val = T::strict_decode(&mut reader).unwrap();
     let cursor = reader.into_cursor();
     assert!(cursor.is_eof(), "data not entirely consumed");
-
-    val2
+    val
 }
 
-#[allow(dead_code)]
 pub fn encoding_roundtrip<T: StrictEncode + StrictDecode + Debug + Eq>(val: &T) {
-    let data = encode(val);
-    let val2: T = decode(data);
+    let (buf, len) = encode_buf(val);
+    let val2: T = decode_buf(&buf[..len]);
     assert_eq!(val, &val2);
 }
 
-#[allow(dead_code)]
 pub fn encoding<T: StrictEncode + StrictDecode + Debug + Eq>(val: &T, expect: impl AsRef<[u8]>) {
-    let data = encode(val);
-    assert_eq!(&data[..], expect.as_ref());
-    let val2: T = decode(data);
+    let (buf, len) = encode_buf(val);
+    assert_eq!(&buf[..len], expect.as_ref());
+    let val2: T = decode_buf(&buf[..len]);
     assert_eq!(val, &val2);
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::boxed::Box;
-    use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
-    use alloc::string::{String, ToString};
-    use alloc::vec;
-    use alloc::vec::Vec;
     use core::marker::PhantomData;
     use core::num::{NonZeroU128, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU8};
 
-    use amplify::ascii::{
-        AlphaNumUnderscore, AlphaUpper, AsciiError, AsciiString, InvalidAsciiChar,
-    };
-    use amplify::confined::{self, Confined, ConfinedAscii, U24MAX};
+    use amplify::confined::{self, U24MAX};
     use amplify::num::{
         i1024, i256, i512, u1, u1024, u2, u24, u256, u3, u4, u40, u48, u5, u512, u56, u6, u7,
     };
     use amplify::Bytes32;
 
     use super::*;
-    use crate::{ConfinedIoError, DecodeError, ErrorKind, IoError, ReadRaw, WriteRaw};
+    use crate::{
+        DecodeError, DeserializeError, ErrorKind, IoError, MaxLen, ReadRaw, SerializeError,
+        StrictDeserialize, StrictSerialize, WriteRaw,
+    };
 
     #[test]
     fn bool_and_subbyte_uint_wire_parity_and_errors() {
@@ -151,18 +143,298 @@ mod tests {
     }
 
     #[test]
-    fn option_box_and_non_copy_arrays() {
+    fn tuples_1_to_12_roundtrip() {
+        encoding(&(42u8,), [42]);
+        encoding(&(NonZeroU8::new(3).unwrap(), 2u16), [3, 2, 0]);
+        encoding_roundtrip(&(1u8, 2u16, 3u32, 4u64));
+        encoding_roundtrip(&(1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8));
+    }
+
+    #[test]
+    fn no_alloc_arrays_streams_and_whole_object_serialization() {
         encoding(&Option::<u16>::None, [0x00]);
         encoding(&Some(0x0102u16), [0x01, 0x02, 0x01]);
         let mut r = StrictReader::in_memory::<16>([2u8]);
-        assert!(matches!(
+        assert_eq!(
             Option::<u16>::strict_decode(&mut r),
-            Err(DecodeError::UnionTagNotKnown(_, 2))
+            Err(DecodeError::UnionTagNotKnown("Option", 2))
+        );
+
+        let nz_arr =
+            [NonZeroU16::new(1).unwrap(), NonZeroU16::new(2).unwrap(), NonZeroU16::new(3).unwrap()];
+        encoding(&nz_arr, [1, 0, 2, 0, 3, 0]);
+
+        let bytes32 = Bytes32::from([0x5Au8; 32]);
+        let (b32_buf, b32_len) = encode_buf(&bytes32);
+        assert_eq!(&b32_buf[..b32_len], &[0x5Au8; 32]);
+        assert!(decode_buf::<Bytes32>(&b32_buf[..b32_len]) == bytes32);
+
+        // Zero-wire-size fixed arrays fail on both encode and decode
+        let err = [(); 2].strict_encode(StrictWriter::buffer::<8>()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        let mut r = StrictReader::in_memory::<8>([]);
+        assert!(matches!(
+            <[(); 2]>::strict_decode(&mut r),
+            Err(DecodeError::DataIntegrityError(_))
         ));
 
+        // ZST that emits 1 wire byte roundtrips in fixed arrays without alloc
+        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+        enum Marker {
+            Only,
+        }
+        impl StrictEncode for Marker {
+            fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
+                7u8.strict_encode(writer)
+            }
+        }
+        impl StrictDecode for Marker {
+            fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+                match u8::strict_decode(reader)? {
+                    7 => Ok(Self::Only),
+                    other => Err(DecodeError::EnumTagNotKnown("Marker", other)),
+                }
+            }
+        }
+        encoding(&[Marker::Only, Marker::Only], [7, 7]);
+
+        // Slice writer and raw prefix widths
+        let mut raw_buf = [0u8; 64];
+        let mut w = StrictWriter::slice::<64>(&mut raw_buf);
+        w.write_raw_len::<255>(200).unwrap();
+        w.write_raw_len::<65535>(60_000).unwrap();
+        w.write_raw_len::<U24MAX>(0xAB_CDEF).unwrap();
+        w.write_raw_len::<{ u32::MAX as usize }>(0x0102_0304).unwrap();
+        #[cfg(target_pointer_width = "64")]
+        w.write_raw_len::<{ (u32::MAX as usize) + 10 }>((u32::MAX as usize) + 5).unwrap();
+        let written = w.unbox().count();
+
+        let mut r = StrictReader::in_memory::<64>(&raw_buf[..written]);
+        assert_eq!(r.read_raw_len::<255>().unwrap(), 200);
+        assert_eq!(r.read_raw_len::<65535>().unwrap(), 60_000);
+        assert_eq!(r.read_raw_len::<U24MAX>().unwrap(), 0xAB_CDEF);
+        assert_eq!(r.read_raw_len::<{ u32::MAX as usize }>().unwrap(), 0x0102_0304);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            r.read_raw_len::<{ (u32::MAX as usize) + 10 }>().unwrap(),
+            (u32::MAX as usize) + 5
+        );
+        assert!(r.into_cursor().is_eof());
+
+        // Whole-object slice and amplify_io stream serialization without alloc
+        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+        struct Frame(u16, [u8; 3]);
+        impl StrictEncode for Frame {
+            fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
+                let writer = self.0.strict_encode(writer)?;
+                self.1.strict_encode(writer)
+            }
+        }
+        impl StrictDecode for Frame {
+            fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+                Ok(Self(u16::strict_decode(reader)?, <[u8; 3]>::strict_decode(reader)?))
+            }
+        }
+        impl StrictSerialize for Frame {
+            type MaxLen = MaxLen<8>;
+        }
+        impl StrictDeserialize for Frame {}
+
+        let frame = Frame(0x0102, [10, 20, 30]);
+        assert_eq!(frame.strict_serialized_len().unwrap(), 5);
+        let mut out = [0u8; 8];
+        let n = frame.strict_serialize_to_slice(&mut out).unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(&out[..5], &[0x02, 0x01, 10, 20, 30]);
+        assert_eq!(Frame::from_strict_serialized_slice(&out[..5]).unwrap(), frame);
+        assert_eq!(Frame::strict_deserialize_io(&out[..5]).unwrap(), frame);
+        assert_eq!(
+            Frame::from_strict_serialized_slice(&out[..6]),
+            Err(DeserializeError::DataNotEntirelyConsumed)
+        );
+        assert_eq!(
+            Frame::from_strict_serialized_slice(&[0u8; 9]),
+            Err(DeserializeError::Decode(DecodeError::Confinement(confined::Error::Oversize {
+                len: 9,
+                max_len: 8
+            })))
+        );
+
+        // Tight MaxLen<4> rejects 5-byte Frame with SerializeError::Confinement
+        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+        struct TightFrame(Frame);
+        impl StrictEncode for TightFrame {
+            fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
+                self.0.strict_encode(writer)
+            }
+        }
+        impl StrictDecode for TightFrame {
+            fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+                Frame::strict_decode(reader).map(Self)
+            }
+        }
+        impl StrictSerialize for TightFrame {
+            type MaxLen = MaxLen<4>;
+        }
+        impl StrictDeserialize for TightFrame {}
+
+        assert!(matches!(
+            TightFrame(frame).strict_serialized_len(),
+            Err(SerializeError::Confinement(confined::Error::Oversize { max_len: 4, .. }))
+        ));
+        assert!(matches!(
+            TightFrame(frame).strict_serialize_to_slice(&mut out),
+            Err(SerializeError::Confinement(confined::Error::Oversize { max_len: 4, .. }))
+        ));
+        assert!(matches!(
+            TightFrame::strict_deserialize_io(&out[..5]),
+            Err(DeserializeError::Decode(DecodeError::Confinement(confined::Error::Oversize {
+                max_len: 4,
+                ..
+            })))
+        ));
+
+        // Delegating wrappers without alloc
+        struct SpyBufWriter {
+            buf: [u8; 32],
+            pos: usize,
+            len_calls: usize,
+        }
+        impl WriteRaw for SpyBufWriter {
+            fn write_raw<const MAX_LEN: usize>(
+                &mut self,
+                bytes: impl AsRef<[u8]>,
+            ) -> Result<(), IoError> {
+                let s = bytes.as_ref();
+                self.buf[self.pos..self.pos + s.len()].copy_from_slice(s);
+                self.pos += s.len();
+                Ok(())
+            }
+            fn write_raw_len<const MAX_LEN: usize>(&mut self, len: usize) -> Result<(), IoError> {
+                self.len_calls += 1;
+                self.buf[self.pos] = len as u8;
+                self.pos += 1;
+                Ok(())
+            }
+        }
+
+        struct SpyBufReader<'a> {
+            slice: &'a [u8],
+            pos: usize,
+            len_calls: usize,
+        }
+        impl ReadRaw for SpyBufReader<'_> {
+            fn read_raw_buf<const MAX_LEN: usize>(
+                &mut self,
+                buf: &mut [u8],
+            ) -> Result<(), IoError> {
+                buf.copy_from_slice(&self.slice[self.pos..self.pos + buf.len()]);
+                self.pos += buf.len();
+                Ok(())
+            }
+            fn read_raw_len<const MAX_LEN: usize>(&mut self) -> Result<usize, DecodeError> {
+                self.len_calls += 1;
+                let v = self.slice[self.pos] as usize;
+                self.pos += 1;
+                Ok(v)
+            }
+        }
+
+        let mut spy_w = SpyBufWriter {
+            buf: [0u8; 32],
+            pos: 0,
+            len_calls: 0,
+        };
+        let mut sw = StrictWriter::with(&mut spy_w);
+        sw.write_raw_len::<16>(3).unwrap();
+        sw.write_raw_array([1u8, 2, 3]).unwrap();
+        assert_eq!(spy_w.len_calls, 1);
+
+        let mut spy_r = SpyBufReader {
+            slice: &spy_w.buf[..spy_w.pos],
+            pos: 0,
+            len_calls: 0,
+        };
+        let mut sr = StrictReader::with(&mut spy_r);
+        assert_eq!(sr.read_raw_len::<16>().unwrap(), 3);
+        assert_eq!(sr.read_raw_array::<3>().unwrap(), [1, 2, 3]);
+        assert_eq!(spy_r.len_calls, 1);
+    }
+}
+
+#[cfg(all(test, feature = "heapless"))]
+mod heapless_tests {
+    use amplify::confined::{self, heapless, HeaplessDeque, HeaplessString, HeaplessVec};
+
+    use super::*;
+    use crate::DecodeError;
+
+    #[test]
+    fn heapless_collections_roundtrip_and_bounds() {
+        let mut hv = HeaplessVec::<u16, 8, 0, 6>::new();
+        hv.push(10).unwrap();
+        hv.push(20).unwrap();
+        hv.push(30).unwrap();
+        encoding(&hv, [3, 10, 0, 20, 0, 30, 0]);
+
+        let mut hd = HeaplessDeque::<u8, 8, 0, 6>::new();
+        hd.push_back(2).unwrap();
+        hd.push_front(1).unwrap();
+        hd.push_back(3).unwrap();
+        encoding(&hd, [3, 1, 2, 3]);
+
+        let mut hs_inner = heapless::String::<16>::new();
+        hs_inner.push_str("strict").unwrap();
+        let hs = HeaplessString::<16, 1, 12>::try_from(hs_inner).unwrap();
+        encoding(&hs, [6, b's', b't', b'r', b'i', b'c', b't']);
+
+        // Capacity exceeded when CAP < MAX_LEN and wire length exceeds CAP
+        let mut r = StrictReader::in_memory::<32>([3u8, 1, 0, 2, 0, 3, 0]);
+        assert_eq!(
+            HeaplessVec::<u16, 2, 0, 6>::strict_decode(&mut r),
+            Err(DecodeError::Confinement(confined::Error::CapacityExceeded { len: 2 }))
+        );
+
+        // Invalid UTF-8 rejected in HeaplessString
+        let mut r = StrictReader::in_memory::<32>([2u8, 0xFF, 0xFE]);
+        assert!(matches!(
+            HeaplessString::<8, 1, 8>::strict_decode(&mut r),
+            Err(DecodeError::Utf8(_))
+        ));
+
+        // Zero-wire-size elements rejected in HeaplessVec
+        let mut r = StrictReader::in_memory::<32>([1u8]);
+        assert!(matches!(
+            HeaplessVec::<(), 4, 0, 4>::strict_decode(&mut r),
+            Err(DecodeError::DataIntegrityError(_))
+        ));
+    }
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod alloc_tests {
+    use alloc::boxed::Box;
+    use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+    use alloc::string::{String, ToString};
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use core::marker::PhantomData;
+    use core::num::NonZeroU16;
+
+    use amplify::ascii::{
+        AlphaNumUnderscore, AlphaUpper, AsciiError, AsciiString, InvalidAsciiChar,
+    };
+    use amplify::confined::{self, Confined, ConfinedAscii, U24MAX};
+    use amplify::num::u1024;
+    use amplify::Bytes32;
+
+    use super::*;
+    use crate::{ConfinedIoError, DecodeError, ErrorKind, IoError, ReadRaw, WriteRaw};
+
+    #[test]
+    fn option_box_and_non_copy_arrays() {
         encoding(&Box::new(0x0102u16), [0x02, 0x01]);
 
-        // Non-Default array elements
         let nz_arr =
             [NonZeroU16::new(1).unwrap(), NonZeroU16::new(2).unwrap(), NonZeroU16::new(3).unwrap()];
         encoding(&nz_arr, [1, 0, 2, 0, 3, 0]);
@@ -177,9 +449,6 @@ mod tests {
 
     #[test]
     fn truncated_hostile_len_does_not_oom() {
-        // 0xFFFF_FFFF exceeds remaining() (u32::MAX - 4) and fails immediately with Confinement
-        // on byte-backed types, while 0xFFFB_FFFF fits in remaining() and exercises the 64 KiB
-        // chunked read_raw / prealloc cap before hitting UnexpectedEof.
         let over_remaining = [0xFFu8, 0xFF, 0xFF, 0xFF];
         let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>(over_remaining);
         assert!(matches!(
@@ -229,17 +498,14 @@ mod tests {
 
     #[test]
     fn early_confinement_bounds_and_rstring() {
-        // Oversize length prefix (5 > MAX_LEN = 4) rejected before reading elements
         let buf = [5u8, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0];
         let mut r = StrictReader::in_memory::<64>(buf);
         assert_eq!(
             Confined::<Vec<u16>, 2, 4>::strict_decode(&mut r),
             Err(DecodeError::Confinement(confined::Error::Oversize { len: 5, max_len: 4 }))
         );
-        // Only the 1-byte length prefix was consumed
         assert_eq!(r.unbox().count(), 1);
 
-        // Undersize length prefix (1 < MIN_LEN = 2) rejected before reading elements
         let buf = [1u8, 42, 0];
         let mut r = StrictReader::in_memory::<64>(buf);
         assert_eq!(
@@ -248,7 +514,6 @@ mod tests {
         );
         assert_eq!(r.unbox().count(), 1);
 
-        // Confined<String>, Confined<AsciiString>, and RString undersize check
         let mut r = StrictReader::in_memory::<64>([0u8]);
         assert_eq!(
             Confined::<String, 1, 8>::strict_decode(&mut r),
@@ -265,7 +530,6 @@ mod tests {
             Err(DecodeError::Confinement(confined::Error::Undersize { len: 0, min_len: 1 }))
         );
 
-        // Restricted ConfinedAscii valid roundtrip and invalid leading char rejection
         type IdentStr = ConfinedAscii<1, 16, AlphaUpper, AlphaNumUnderscore>;
         let ident = IdentStr::try_from_str("Valid_1").unwrap();
         encoding(&ident, [7, b'V', b'a', b'l', b'i', b'd', b'_', b'1']);
@@ -291,7 +555,6 @@ mod tests {
         let vec_u8 = Confined::<Vec<u8>, 0, 512>::try_from(vec![1u8, 2, 3, 4, 5]).unwrap();
         encoding(&vec_u8, [5, 0, 1, 2, 3, 4, 5]);
 
-        // Multi-chunk (> 64 KiB) u8 bulk encode & decode roundtrip
         let big_raw: Vec<u8> = (0..150_000usize).map(|i| (i % 251) as u8).collect();
         let big_blob = Confined::<Vec<u8>, 0, 200_000>::try_from(big_raw).unwrap();
         let w = StrictWriter::in_memory::<210_000>();
@@ -311,7 +574,6 @@ mod tests {
         let set = Confined::<BTreeSet<u16>, 0, 8>::try_from(BTreeSet::from([10u16, 20])).unwrap();
         encoding_roundtrip(&set);
 
-        // Deterministic set & map order enforcement
         let mut r = StrictReader::in_memory::<16>([2u8, 20, 0, 10, 0]);
         assert_eq!(
             Confined::<BTreeSet<u16>, 0, 8>::strict_decode(&mut r),
@@ -340,14 +602,6 @@ mod tests {
             Confined::<BTreeMap<u8, u16>, 0, 8>::strict_decode(&mut r),
             Err(DecodeError::RepeatedMapValue)
         );
-    }
-
-    #[test]
-    fn tuples_1_to_12_roundtrip() {
-        encoding(&(42u8,), [42]);
-        encoding(&(NonZeroU8::new(3).unwrap(), 2u16), [3, 2, 0]);
-        encoding_roundtrip(&(1u8, 2u16, 3u32, 4u64));
-        encoding_roundtrip(&(1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8));
     }
 
     #[test]
@@ -422,28 +676,6 @@ mod tests {
             u8::strict_decode_vec::<4>(&mut r, 5),
             Err(DecodeError::Confinement(confined::Error::Oversize { len: 5, max_len: 4 }))
         );
-
-        // Prefix widths across u8, u16, u24, u32 (and u64 on 64-bit)
-        let mut w = StrictWriter::in_memory::<64>();
-        w.write_raw_len::<255>(200).unwrap();
-        w.write_raw_len::<65535>(60_000).unwrap();
-        w.write_raw_len::<U24MAX>(0xAB_CDEF).unwrap();
-        w.write_raw_len::<{ u32::MAX as usize }>(0x0102_0304).unwrap();
-        #[cfg(target_pointer_width = "64")]
-        w.write_raw_len::<{ (u32::MAX as usize) + 10 }>((u32::MAX as usize) + 5).unwrap();
-        let bytes = w.unbox().release();
-
-        let mut r = StrictReader::in_memory::<64>(&bytes);
-        assert_eq!(r.read_raw_len::<255>().unwrap(), 200);
-        assert_eq!(r.read_raw_len::<65535>().unwrap(), 60_000);
-        assert_eq!(r.read_raw_len::<U24MAX>().unwrap(), 0xAB_CDEF);
-        assert_eq!(r.read_raw_len::<{ u32::MAX as usize }>().unwrap(), 0x0102_0304);
-        #[cfg(target_pointer_width = "64")]
-        assert_eq!(
-            r.read_raw_len::<{ (u32::MAX as usize) + 10 }>().unwrap(),
-            (u32::MAX as usize) + 5
-        );
-        assert!(r.into_cursor().is_eof());
     }
 
     #[test]
@@ -473,16 +705,13 @@ mod tests {
             len_calls: usize,
         }
         impl ReadRaw for SpyReader<'_> {
-            fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
-                let out = self.slice[self.pos..self.pos + len].to_vec();
-                self.pos += len;
-                Ok(out)
-            }
-            fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
-                let mut arr = [0u8; LEN];
-                arr.copy_from_slice(&self.slice[self.pos..self.pos + LEN]);
-                self.pos += LEN;
-                Ok(arr)
+            fn read_raw_buf<const MAX_LEN: usize>(
+                &mut self,
+                buf: &mut [u8],
+            ) -> Result<(), IoError> {
+                buf.copy_from_slice(&self.slice[self.pos..self.pos + buf.len()]);
+                self.pos += buf.len();
+                Ok(())
             }
             fn read_raw_len<const MAX_LEN: usize>(&mut self) -> Result<usize, DecodeError> {
                 self.len_calls += 1;
@@ -504,8 +733,6 @@ mod tests {
             len_calls: 0,
         };
         nested.strict_write(&mut spy_w).unwrap();
-        // 1 outer len + 2 inner lens forwarded through &mut SpyWriter, StrictWriter, and
-        // CountingWriter
         assert_eq!(spy_w.len_calls, 3);
 
         let mut spy_r = SpyReader {
@@ -520,8 +747,6 @@ mod tests {
 
     #[test]
     fn zero_wire_size_elements_rejected_while_wire_zst_allowed() {
-        // Hostile u32::MAX count of () fails immediately on iteration 0 instead of spinning 2^32
-        // times
         let mut r = StrictReader::in_memory::<8>([0xFFu8, 0xFF, 0xFF, 0xFF]);
         assert!(matches!(
             Confined::<Vec<()>, 0, { u32::MAX as usize }>::strict_decode(&mut r),
@@ -534,16 +759,13 @@ mod tests {
             Err(DecodeError::DataIntegrityError(_))
         ));
 
-        // Empty Vec<()> (len == 0) is valid and roundtrips as a 0-length prefix
         let empty_units = Confined::<Vec<()>, 0, 8>::new();
         encoding(&empty_units, [0x00]);
 
-        // Non-empty Vec<()> fails on encode as well to preserve encode-decode symmetry
         let non_empty_units = Confined::<Vec<()>, 0, 8>::try_from(vec![()]).unwrap();
         let err = non_empty_units.strict_encode(StrictWriter::in_memory::<16>()).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
 
-        // Rust ZST (size_of == 0) that DOES emit 1 wire byte per element roundtrips cleanly
         #[derive(Copy, Clone, PartialEq, Eq, Debug)]
         enum Marker {
             Only,
@@ -557,7 +779,7 @@ mod tests {
             fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
                 match u8::strict_decode(reader)? {
                     7 => Ok(Self::Only),
-                    other => Err(DecodeError::EnumTagNotKnown(String::from("Marker"), other)),
+                    other => Err(DecodeError::EnumTagNotKnown("Marker", other)),
                 }
             }
         }
@@ -569,8 +791,6 @@ mod tests {
 
     #[test]
     fn large_elements_and_large_byte_arrays_roundtrip_and_reject_truncation() {
-        // [[u1024; 32]; 32] is 128 KiB (> 64 KiB MAX_PREALLOC_BYTES): truncated stream fails with
-        // UnexpectedEof before allocating a single 128 KiB element slot.
         type HugeElem = [[u1024; 32]; 32];
         assert_eq!(core::mem::size_of::<HugeElem>(), 128 * 1024);
         let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>([0xE8u8, 0x03]);
@@ -580,7 +800,6 @@ mod tests {
             other => panic!("expected UnexpectedEof, got {other:?}"),
         }
 
-        // [u8; 8192] exercises the LEN > 4096 heap-chunked u8::strict_decode_array path
         let arr: Box<[u8; 8192]> = Box::new(core::array::from_fn(|i| (i % 253) as u8));
         let w = StrictWriter::in_memory::<16_384>();
         let raw = arr.strict_encode(w).unwrap().unbox().release();
@@ -617,7 +836,6 @@ mod tests {
             Confined::<BTreeMap<u8, PoisonVal>, 0, 8>::strict_decode(&mut r),
             Err(DecodeError::BrokenMapOrder)
         );
-        // Only length (1) + first entry (2) + second key (1) = 4 bytes consumed; 0xFF untouched!
         assert_eq!(r.unbox().count(), 4);
 
         let mut r = StrictReader::in_memory::<16>([2u8, 1, 0xAA, 1, 0xFF]);
