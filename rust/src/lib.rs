@@ -51,8 +51,8 @@
 //!   restricted-charset strings, and user-defined types (via `#[derive(StrictEncode,
 //!   StrictDecode)]` when the `derive` feature is enabled).
 //! - [`StrictSerialize`] and [`StrictDeserialize`]: whole-object serialization and deserialization
-//!   with trailing-byte detection ([`DeserializeError::DataNotEntirelyConsumed`]) and atomic file
-//!   persistence (`std` feature).
+//!   over byte buffers and streams (`std` feature) with trailing-byte detection
+//!   ([`DeserializeError::DataNotEntirelyConsumed`]).
 //!
 //! ```compile_fail
 //! use strict_encoding::{StrictDecode, StrictReader};

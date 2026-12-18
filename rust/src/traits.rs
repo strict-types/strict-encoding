@@ -385,7 +385,7 @@ impl<T: ?Sized> StrictDecode for PhantomData<T> {
     fn strict_decode(_reader: &mut impl ReadRaw) -> Result<Self, DecodeError> { Ok(PhantomData) }
 }
 
-/// Whole-object confined serialization into byte buffers, streams, or files.
+/// Whole-object confined serialization into byte buffers or streams.
 pub trait StrictSerialize: StrictEncode {
     /// Computes the exact strict-serialized byte length of `self`, failing if it exceeds `MAX`.
     fn strict_serialized_len<const MAX: usize>(&self) -> Result<usize, SerializeError> {
@@ -411,73 +411,9 @@ pub trait StrictSerialize: StrictEncode {
         self.strict_write(writer)?;
         Ok(())
     }
-
-    /// Atomically serializes `self` to a file at `path`, enforcing a `MAX`-byte limit.
-    ///
-    /// Writes to a sibling temporary file in the same directory, flushes and `sync_all`s the file
-    /// contents, and atomically renames it over `path`. If serialization or confinement fails
-    /// mid-stream, any existing file at `path` remains untouched and the temporary file is removed.
-    /// Note that atomic `rename` replaces a symlink at `path` rather than writing through it; use
-    /// [`StrictSerialize::strict_serialize`] directly when writing to pipes, device nodes, or
-    /// non-regular streams.
-    #[cfg(feature = "std")]
-    fn strict_serialize_to_file<const MAX: usize>(
-        &self,
-        path: impl AsRef<std::path::Path>,
-    ) -> Result<(), SerializeError> {
-        use core::sync::atomic::{AtomicU64, Ordering};
-        use std::io::Write as _;
-
-        static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-        struct TempFileGuard {
-            path: Option<std::path::PathBuf>,
-        }
-        impl TempFileGuard {
-            fn disarm(&mut self) { self.path = None; }
-        }
-        impl Drop for TempFileGuard {
-            fn drop(&mut self) {
-                if let Some(ref p) = self.path {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
-
-        let path = path.as_ref();
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| std::path::Path::new("."));
-        let stem = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
-        let pid = std::process::id();
-
-        let (tmp_path, file) = loop {
-            let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let candidate = parent.join(std::format!(".{stem}.strict-tmp.{pid}.{seq}"));
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
-                Ok(f) => break (candidate, f),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(err.into()),
-            }
-        };
-
-        let mut guard = TempFileGuard {
-            path: Some(tmp_path.clone()),
-        };
-        let mut writer = std::io::BufWriter::new(file);
-        self.strict_serialize::<MAX>(&mut writer)?;
-        writer.flush()?;
-        let file = writer.into_inner().map_err(|e| e.into_error())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp_path, path)?;
-        guard.disarm();
-        Ok(())
-    }
 }
 
-/// Whole-object confined deserialization from byte buffers, streams, or files.
+/// Whole-object confined deserialization from byte buffers or streams.
 pub trait StrictDeserialize: StrictDecode {
     /// Deserializes `Self` from an in-memory [`Confined`] byte vector, rejecting trailing bytes
     /// with [`DeserializeError::DataNotEntirelyConsumed`].
@@ -506,15 +442,5 @@ pub trait StrictDeserialize: StrictDecode {
             Err(err) => Err(err.into()),
             Ok(()) => Err(DeserializeError::DataNotEntirelyConsumed),
         }
-    }
-
-    /// Deserializes `Self` from the file at `path` within `MAX` bytes.
-    #[cfg(feature = "std")]
-    fn strict_deserialize_from_file<const MAX: usize>(
-        path: impl AsRef<std::path::Path>,
-    ) -> Result<Self, DeserializeError> {
-        let file = std::fs::File::open(path)?;
-        let reader = std::io::BufReader::new(file);
-        Self::strict_deserialize::<MAX>(reader)
     }
 }

@@ -34,8 +34,8 @@ strict_encoding = "3.0"
 
 The library defines the core binary serialization traits `StrictEncode` and `StrictDecode`, raw
 confined I/O traits `WriteRaw` and `ReadRaw` (implemented by `StrictWriter` and `StrictReader`),
-convenience traits `StrictSerialize` and `StrictDeserialize` (for bounded byte-vector, stream, and
-file serialization), and re-exports the `StrictEncode` and `StrictDecode` derivation macros from
+convenience traits `StrictSerialize` and `StrictDeserialize` (for bounded byte-vector and stream
+serialization), and re-exports the `StrictEncode` and `StrictDecode` derivation macros from
 [`strict_encoding_derive`].
 
 ### v3.0 Architectural Boundary
@@ -45,6 +45,7 @@ serialization with zero type-system AST or `serde` dependencies:
 
 - **`strict_encoding`**: `StrictEncode`, `StrictDecode`, `StrictSerialize`, `StrictDeserialize`,
   `StrictWriter`, `StrictReader`, `WriteRaw`, `ReadRaw`, and `#[derive(StrictEncode, StrictDecode)]`.
+- **[`strict_files`]**: confined atomic file persistence (`StrictFileSave`, `StrictFileLoad`).
 - **[`strict_types`]**: `StrictType`, `StrictDumb`, `#[derive(StrictDumb, StrictType)]`, type
   metadata (`Ident`, `TypeName`, `FieldName`, `VariantName`, `LibName`, `Primitive`, `Sizing`,
   `Variant`), `Std` / `StrictTypes` STL schema introspection, semantic commitments, and `serde`
@@ -58,8 +59,8 @@ binary-only crates can derive `#[derive(StrictEncode, StrictDecode)]` without sp
 
 - `derive` *(enabled by default)*: re-exports `StrictEncode` and `StrictDecode` derive macros from
   [`strict_encoding_derive`].
-- `std`: enables standard library `std::io::Read` / `std::io::Write` stream, `Stdout` / `Stderr`,
-  and file serialization helpers.
+- `std`: enables standard library `std::io::Read` / `std::io::Write` stream and `Stdout` / `Stderr`
+  helpers.
 - `all`: enables `std` and `derive`.
 
 ## Contributing
@@ -72,4 +73,5 @@ The libraries are distributed on the terms of the Apache 2.0 open-source license
 See [LICENSE](../LICENSE) for details.
 
 [`strict_encoding_derive`]: https://crates.io/crates/strict_encoding_derive
+[`strict_files`]: https://crates.io/crates/strict_files
 [`strict_types`]: https://crates.io/crates/strict_types
