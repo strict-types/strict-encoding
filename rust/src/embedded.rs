@@ -47,8 +47,11 @@ use confined_io::ConfinedIoError;
 
 #[cfg(feature = "heapless")]
 use crate::traits::CountingReader;
+#[cfg(feature = "alloc")]
+use crate::traits::{decode_fixed_nonzero_vec, STACK_ARRAY_LIMIT};
 use crate::{DecodeError, IoError, ReadRaw, StrictDecode, StrictEncode, WriteRaw};
 
+/// Reads a `MAX_LEN`-sized collection length prefix and verifies `MIN_LEN <= len <= MAX_LEN`.
 #[cfg(any(feature = "alloc", feature = "heapless"))]
 #[inline]
 fn read_confined_len<const MIN_LEN: usize, const MAX_LEN: usize>(
@@ -65,6 +68,7 @@ fn read_confined_len<const MIN_LEN: usize, const MAX_LEN: usize>(
     Ok(len)
 }
 
+/// Writes a `MAX_LEN`-sized byte-length prefix followed by `bytes` into `writer`.
 #[cfg(any(feature = "alloc", feature = "heapless"))]
 #[inline]
 fn write_bytes<W: WriteRaw, const MAX_LEN: usize>(
@@ -78,7 +82,8 @@ fn write_bytes<W: WriteRaw, const MAX_LEN: usize>(
 
 /// Decodes a fixed-width integer directly from little-endian wire bytes.
 pub trait DecodeRawLe: Sized {
-    /// Reads and decodes `Self` in little-endian byte order from `reader`.
+    /// Reads the exact fixed byte width of `Self` from `reader` and decodes it in little-endian
+    /// byte order.
     fn decode_raw_le(reader: &mut (impl ReadRaw + ?Sized)) -> Result<Self, DecodeError>;
 }
 
@@ -86,6 +91,24 @@ impl StrictEncode for bool {
     #[inline]
     fn strict_encode<W: WriteRaw>(&self, mut writer: W) -> Result<W, IoError> {
         writer.write_raw_array([u8::from(*self)])?;
+        Ok(writer)
+    }
+
+    #[inline]
+    fn strict_encode_slice<W: WriteRaw, const MAX_LEN: usize>(
+        slice: &[Self],
+        mut writer: W,
+    ) -> Result<W, IoError> {
+        if slice.len() > MAX_LEN {
+            return Err(ConfinedIoError::Oversize {
+                count: slice.len(),
+                max: MAX_LEN,
+            }
+            .into());
+        }
+        for item in slice {
+            writer.write_raw_array([u8::from(*item)])?;
+        }
         Ok(writer)
     }
 }
@@ -99,6 +122,31 @@ impl StrictDecode for bool {
             v => Err(DecodeError::InvalidBool(v)),
         }
     }
+
+    #[inline]
+    fn strict_decode_array<const LEN: usize>(
+        reader: &mut impl ReadRaw,
+    ) -> Result<[Self; LEN], DecodeError> {
+        #[cfg(feature = "alloc")]
+        if LEN > STACK_ARRAY_LIMIT {
+            let vec = Self::strict_decode_vec::<LEN>(reader, LEN)?;
+            return Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()));
+        }
+        let mut arr = [false; LEN];
+        for slot in &mut arr {
+            *slot = Self::strict_decode(reader)?;
+        }
+        Ok(arr)
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn strict_decode_vec<const MAX_LEN: usize>(
+        reader: &mut impl ReadRaw,
+        len: usize,
+    ) -> Result<Vec<Self>, DecodeError> {
+        decode_fixed_nonzero_vec::<Self, MAX_LEN>(reader, len)
+    }
 }
 
 macro_rules! encode_subbyte_uint {
@@ -109,6 +157,24 @@ macro_rules! encode_subbyte_uint {
                 writer.write_raw_array([self.to_u8()])?;
                 Ok(writer)
             }
+
+            #[inline]
+            fn strict_encode_slice<W: WriteRaw, const MAX_LEN: usize>(
+                slice: &[Self],
+                mut writer: W,
+            ) -> Result<W, IoError> {
+                if slice.len() > MAX_LEN {
+                    return Err(ConfinedIoError::Oversize {
+                        count: slice.len(),
+                        max: MAX_LEN,
+                    }
+                    .into());
+                }
+                for item in slice {
+                    writer.write_raw_array([item.to_u8()])?;
+                }
+                Ok(writer)
+            }
         }
         impl $crate::StrictDecode for $ty {
             #[inline]
@@ -117,6 +183,31 @@ macro_rules! encode_subbyte_uint {
                     v @ 0..=$max => Ok(<$ty>::with(v)),
                     v => Err(DecodeError::EnumTagNotKnown($name, v)),
                 }
+            }
+
+            #[inline]
+            fn strict_decode_array<const LEN: usize>(
+                reader: &mut impl ReadRaw,
+            ) -> Result<[Self; LEN], DecodeError> {
+                #[cfg(feature = "alloc")]
+                if LEN > STACK_ARRAY_LIMIT {
+                    let vec = Self::strict_decode_vec::<LEN>(reader, LEN)?;
+                    return Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()));
+                }
+                let mut arr = [<$ty>::ZERO; LEN];
+                for slot in &mut arr {
+                    *slot = Self::strict_decode(reader)?;
+                }
+                Ok(arr)
+            }
+
+            #[cfg(feature = "alloc")]
+            #[inline]
+            fn strict_decode_vec<const MAX_LEN: usize>(
+                reader: &mut impl ReadRaw,
+                len: usize,
+            ) -> Result<Vec<Self>, DecodeError> {
+                decode_fixed_nonzero_vec::<Self, MAX_LEN>(reader, len)
             }
         }
     };
@@ -173,18 +264,11 @@ impl StrictDecode for u8 {
         reader: &mut impl ReadRaw,
     ) -> Result<[Self; LEN], DecodeError> {
         #[cfg(feature = "alloc")]
-        {
-            if LEN <= 4096 {
-                reader.read_raw_array::<LEN>().map_err(DecodeError::from)
-            } else {
-                let vec = reader.read_raw::<LEN>(LEN)?;
-                Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()))
-            }
+        if LEN > STACK_ARRAY_LIMIT {
+            let vec = reader.read_raw::<LEN>(LEN)?;
+            return Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()));
         }
-        #[cfg(not(feature = "alloc"))]
-        {
-            reader.read_raw_array::<LEN>().map_err(DecodeError::from)
-        }
+        reader.read_raw_array::<LEN>().map_err(DecodeError::from)
     }
 
     #[cfg(feature = "alloc")]
@@ -212,6 +296,24 @@ macro_rules! encode_num {
                 writer.write_raw_array(self.to_le_bytes())?;
                 Ok(writer)
             }
+
+            #[inline]
+            fn strict_encode_slice<W: WriteRaw, const MAX_LEN: usize>(
+                slice: &[Self],
+                mut writer: W,
+            ) -> Result<W, IoError> {
+                if slice.len() > MAX_LEN {
+                    return Err(ConfinedIoError::Oversize {
+                        count: slice.len(),
+                        max: MAX_LEN,
+                    }
+                    .into());
+                }
+                for item in slice {
+                    writer.write_raw_array(item.to_le_bytes())?;
+                }
+                Ok(writer)
+            }
         }
         impl $crate::DecodeRawLe for $ty {
             #[inline]
@@ -225,6 +327,32 @@ macro_rules! encode_num {
             fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
                 Self::decode_raw_le(reader)
             }
+
+            #[inline]
+            fn strict_decode_array<const LEN: usize>(
+                reader: &mut impl ReadRaw,
+            ) -> Result<[Self; LEN], DecodeError> {
+                #[cfg(feature = "alloc")]
+                if LEN.saturating_mul(Self::BITS as usize / 8) > STACK_ARRAY_LIMIT {
+                    let vec = Self::strict_decode_vec::<LEN>(reader, LEN)?;
+                    return Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()));
+                }
+                let zero = Self::from_le_bytes([0u8; { Self::BITS as usize / 8 }]);
+                let mut arr = [zero; LEN];
+                for slot in &mut arr {
+                    *slot = Self::decode_raw_le(reader)?;
+                }
+                Ok(arr)
+            }
+
+            #[cfg(feature = "alloc")]
+            #[inline]
+            fn strict_decode_vec<const MAX_LEN: usize>(
+                reader: &mut impl ReadRaw,
+                len: usize,
+            ) -> Result<Vec<Self>, DecodeError> {
+                decode_fixed_nonzero_vec::<Self, MAX_LEN>(reader, len)
+            }
         }
     };
 }
@@ -237,6 +365,24 @@ macro_rules! encode_nonzero {
                 writer.write_raw_array(self.get().to_le_bytes())?;
                 Ok(writer)
             }
+
+            #[inline]
+            fn strict_encode_slice<W: WriteRaw, const MAX_LEN: usize>(
+                slice: &[Self],
+                mut writer: W,
+            ) -> Result<W, IoError> {
+                if slice.len() > MAX_LEN {
+                    return Err(ConfinedIoError::Oversize {
+                        count: slice.len(),
+                        max: MAX_LEN,
+                    }
+                    .into());
+                }
+                for item in slice {
+                    writer.write_raw_array(item.get().to_le_bytes())?;
+                }
+                Ok(writer)
+            }
         }
         impl $crate::StrictDecode for $ty {
             #[inline]
@@ -244,6 +390,32 @@ macro_rules! encode_nonzero {
                 let buf = reader.read_raw_array::<{ Self::BITS as usize / 8 }>()?;
                 let v = <$p>::from_le_bytes(buf);
                 Self::new(v).ok_or(DecodeError::ZeroNatural)
+            }
+
+            #[inline]
+            fn strict_decode_array<const LEN: usize>(
+                reader: &mut impl ReadRaw,
+            ) -> Result<[Self; LEN], DecodeError> {
+                #[cfg(feature = "alloc")]
+                if LEN.saturating_mul(Self::BITS as usize / 8) > STACK_ARRAY_LIMIT {
+                    let vec = Self::strict_decode_vec::<LEN>(reader, LEN)?;
+                    return Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()));
+                }
+                let one = Self::MIN;
+                let mut arr = [one; LEN];
+                for slot in &mut arr {
+                    *slot = Self::strict_decode(reader)?;
+                }
+                Ok(arr)
+            }
+
+            #[cfg(feature = "alloc")]
+            #[inline]
+            fn strict_decode_vec<const MAX_LEN: usize>(
+                reader: &mut impl ReadRaw,
+                len: usize,
+            ) -> Result<Vec<Self>, DecodeError> {
+                decode_fixed_nonzero_vec::<Self, MAX_LEN>(reader, len)
             }
         }
     };
@@ -588,6 +760,9 @@ impl<
 {
     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
         let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
+        if len > CAP {
+            return Err(DecodeError::Confinement(confined::Error::CapacityExceeded { len: CAP }));
+        }
         let mut col = heapless::Vec::<T, CAP, L>::new();
         let mut counting = CountingReader {
             inner: reader,
@@ -629,6 +804,9 @@ impl<T: StrictDecode, const CAP: usize, const MIN_LEN: usize, const MAX_LEN: usi
 {
     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
         let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
+        if len > CAP {
+            return Err(DecodeError::Confinement(confined::Error::CapacityExceeded { len: CAP }));
+        }
         let mut col = heapless::Deque::<T, CAP>::new();
         let mut counting = CountingReader {
             inner: reader,
@@ -667,15 +845,15 @@ impl<const CAP: usize, L: heapless::LenType, const MIN_LEN: usize, const MAX_LEN
 {
     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
         let len = read_confined_len::<MIN_LEN, MAX_LEN>(reader)?;
+        if len > CAP {
+            return Err(DecodeError::Confinement(confined::Error::CapacityExceeded { len: CAP }));
+        }
         let mut bytes = heapless::Vec::<u8, CAP, L>::new();
-        bytes
-            .resize_default(len)
-            .map_err(|_| DecodeError::Confinement(confined::Error::CapacityExceeded { len: 0 }))?;
+        bytes.resize_default(len).map_err(|_| {
+            DecodeError::Confinement(confined::Error::CapacityExceeded { len: CAP })
+        })?;
         reader.read_raw_buf::<MAX_LEN>(&mut bytes)?;
-        let s_ref = core::str::from_utf8(&bytes)?;
-        let mut s = heapless::String::<CAP, L>::new();
-        s.push_str(s_ref)
-            .map_err(|_| DecodeError::Confinement(confined::Error::CapacityExceeded { len: 0 }))?;
+        let s = heapless::String::<CAP, L>::from_utf8(bytes)?;
         Confined::try_from(s).map_err(DecodeError::from)
     }
 }

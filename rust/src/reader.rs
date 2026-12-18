@@ -25,15 +25,14 @@
 use alloc::vec::Vec;
 
 use amplify_io::traits::Read;
-#[cfg(feature = "alloc")]
-use amplify_io::ErrorKind;
+#[cfg(feature = "std")]
+use amplify_io::StdIo;
 use amplify_io::{Cursor, IoError, ReadCounter, Repeat};
-use confined_io::{ConfinedIoError, ConfinedReader};
-
-use crate::{DecodeError, ReadRaw};
+use confined_io::{ConfinedIo, ConfinedIoError, ConfinedReader};
 
 #[cfg(feature = "alloc")]
-const MAX_PREALLOC: usize = 64 * 1024;
+use crate::traits::alloc_and_read_vec;
+use crate::{DecodeError, ReadRaw};
 
 impl<R: Read, const MIN: usize, const MAX: usize> ReadRaw for ConfinedReader<R, MIN, MAX> {
     #[inline]
@@ -45,25 +44,11 @@ impl<R: Read, const MIN: usize, const MAX: usize> ReadRaw for ConfinedReader<R, 
             }
             .into());
         }
-        if buf.len() > self.remaining() {
-            return Err(ConfinedIoError::Oversize {
-                count: self.count().saturating_add(buf.len()),
-                max: MAX,
-            }
-            .into());
-        }
         self.read_exact(buf)
     }
 
     #[inline]
     fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
-        if LEN > self.remaining() {
-            return Err(ConfinedIoError::Oversize {
-                count: self.count().saturating_add(LEN),
-                max: MAX,
-            }
-            .into());
-        }
         let mut buf = [0u8; LEN];
         self.read_exact(&mut buf)?;
         Ok(buf)
@@ -86,24 +71,55 @@ impl<R: Read, const MIN: usize, const MAX: usize> ReadRaw for ConfinedReader<R, 
             }
             .into());
         }
-        if len <= MAX_PREALLOC {
-            let mut buf = Vec::new();
-            buf.try_reserve_exact(len).map_err(|_| IoError::from_kind(ErrorKind::OutOfMemory))?;
-            buf.resize(len, 0);
-            self.read_exact(&mut buf)?;
-            return Ok(buf);
+        alloc_and_read_vec(len, |chunk| self.read_exact(chunk))
+    }
+}
+
+impl<
+        S: Read,
+        const READ_MIN: usize,
+        const READ_MAX: usize,
+        const WRITE_MIN: usize,
+        const WRITE_MAX: usize,
+    > ReadRaw for ConfinedIo<S, READ_MIN, READ_MAX, WRITE_MIN, WRITE_MAX>
+{
+    #[inline]
+    fn read_raw_buf<const MAX_LEN: usize>(&mut self, buf: &mut [u8]) -> Result<(), IoError> {
+        if buf.len() > MAX_LEN {
+            return Err(ConfinedIoError::Oversize {
+                count: buf.len(),
+                max: MAX_LEN,
+            }
+            .into());
         }
-        let mut buf = Vec::new();
-        let mut remaining = len;
-        while remaining > 0 {
-            let chunk = remaining.min(MAX_PREALLOC);
-            buf.try_reserve(chunk).map_err(|_| IoError::from_kind(ErrorKind::OutOfMemory))?;
-            let start = buf.len();
-            buf.resize(start + chunk, 0);
-            self.read_exact(&mut buf[start..])?;
-            remaining -= chunk;
-        }
+        self.read_exact(buf)
+    }
+
+    #[inline]
+    fn read_raw_array<const LEN: usize>(&mut self) -> Result<[u8; LEN], IoError> {
+        let mut buf = [0u8; LEN];
+        self.read_exact(&mut buf)?;
         Ok(buf)
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn read_raw<const MAX_LEN: usize>(&mut self, len: usize) -> Result<Vec<u8>, IoError> {
+        if len > MAX_LEN {
+            return Err(ConfinedIoError::Oversize {
+                count: len,
+                max: MAX_LEN,
+            }
+            .into());
+        }
+        if len > self.read_remaining() {
+            return Err(ConfinedIoError::Oversize {
+                count: self.read_count().saturating_add(len),
+                max: READ_MAX,
+            }
+            .into());
+        }
+        alloc_and_read_vec(len, |chunk| self.read_exact(chunk))
     }
 }
 
@@ -112,7 +128,8 @@ impl<R: Read, const MIN: usize, const MAX: usize> ReadRaw for ConfinedReader<R, 
 pub struct StrictReader<R: ReadRaw>(R);
 
 impl<T: AsRef<[u8]>> StrictReader<ConfinedReader<Cursor<T>, 0, 0>> {
-    /// Creates an in-memory [`StrictReader`] over `data` confined to at most `MAX` bytes.
+    /// Creates an in-memory [`StrictReader`] over a contiguous byte buffer `data` wrapped in
+    /// [`Cursor`], confined to `0..=MAX` bytes.
     #[inline]
     pub fn in_memory<const MAX: usize>(data: T) -> StrictReader<ConfinedReader<Cursor<T>, 0, MAX>> {
         StrictReader(ConfinedReader::cursor(data))
@@ -120,14 +137,15 @@ impl<T: AsRef<[u8]>> StrictReader<ConfinedReader<Cursor<T>, 0, 0>> {
 }
 
 impl<T: AsRef<[u8]>, const MAX: usize> StrictReader<ConfinedReader<Cursor<T>, 0, MAX>> {
-    /// Consumes this [`StrictReader`] and returns the underlying [`Cursor`].
+    /// Consumes this in-memory [`StrictReader`] and returns the underlying [`Cursor`] (e.g., to
+    /// inspect [`Cursor::is_eof`] or [`Cursor::remaining_slice`]).
     #[inline]
     pub fn into_cursor(self) -> Cursor<T> { self.0.release() }
 }
 
 impl StrictReader<ConfinedReader<ReadCounter<Repeat>, 0, 0>> {
     /// Creates a byte-counting [`StrictReader`] backed by an infinite stream of `0x00` bytes,
-    /// confined to `MAX` bytes.
+    /// confined to `0..=MAX` bytes.
     ///
     /// # Warning
     ///
@@ -144,10 +162,33 @@ impl StrictReader<ConfinedReader<ReadCounter<Repeat>, 0, 0>> {
 }
 
 impl<R: Read> StrictReader<ConfinedReader<R, 0, 0>> {
-    /// Wraps an [`amplify_io::traits::Read`] stream in a [`StrictReader`] confined to `MAX` bytes.
+    /// Wraps an [`amplify_io::traits::Read`] stream in a [`StrictReader`] confined to `0..=MAX`
+    /// bytes.
     #[inline]
     pub fn stream<const MAX: usize>(reader: R) -> StrictReader<ConfinedReader<R, 0, MAX>> {
         StrictReader(ConfinedReader::new(reader))
+    }
+}
+
+#[cfg(feature = "std")]
+impl<R: std::io::Read> StrictReader<ConfinedReader<StdIo<R>, 0, 0>> {
+    /// Wraps any [`std::io::Read`] stream in a [`StrictReader`] confined to `0..=MAX` bytes via
+    /// [`StdIo`].
+    #[inline]
+    pub fn std_stream<const MAX: usize>(
+        reader: R,
+    ) -> StrictReader<ConfinedReader<StdIo<R>, 0, MAX>> {
+        StrictReader(ConfinedReader::new(StdIo::new(reader)))
+    }
+}
+
+#[cfg(feature = "std")]
+impl StrictReader<ConfinedReader<std::io::Stdin, 0, 0>> {
+    /// Creates a [`StrictReader`] reading from standard input (`stdin`) confined to `0..=MAX`
+    /// bytes.
+    #[inline]
+    pub fn stdin<const MAX: usize>() -> StrictReader<ConfinedReader<std::io::Stdin, 0, MAX>> {
+        StrictReader(ConfinedReader::new(std::io::stdin()))
     }
 }
 
@@ -156,7 +197,8 @@ impl<R: ReadRaw> StrictReader<R> {
     #[inline]
     pub fn with(reader: R) -> Self { Self(reader) }
 
-    /// Unwraps this [`StrictReader`], returning the inner [`ReadRaw`] source.
+    /// Unwraps this [`StrictReader`], returning the inner [`ReadRaw`] source (for example, to
+    /// inspect byte counts via [`ConfinedReader::count`] or release the underlying stream).
     #[inline]
     pub fn unbox(self) -> R { self.0 }
 }

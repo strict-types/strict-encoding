@@ -34,10 +34,11 @@ strict_encoding = "3.0"
 ```
 
 The library defines the core binary serialization traits `StrictEncode` and `StrictDecode`, raw
-confined I/O traits `WriteRaw` and `ReadRaw` (implemented by `StrictWriter` and `StrictReader`),
-convenience traits `StrictSerialize` and `StrictDeserialize` (for bounded byte-vector and stream
-serialization using trait-level `MaxLen`), and re-exports the `StrictEncode`, `StrictDecode`,
-`StrictSerialize`, and `StrictDeserialize` derivation macros from [`strict_encoding_derive`].
+confined I/O traits `WriteRaw` and `ReadRaw` (implemented by `StrictWriter`, `StrictReader`,
+`ConfinedWriter`, `ConfinedReader`, and `ConfinedIo`), convenience traits `StrictSerialize` and
+`StrictDeserialize` (for bounded slice, byte-vector, whole-stream, and framed-stream serialization
+using trait-level `MaxLen`), and re-exports the `StrictEncode`, `StrictDecode`, `StrictSerialize`,
+and `StrictDeserialize` derivation macros from [`strict_encoding_derive`].
 
 ### v3.0 Architectural Boundary
 

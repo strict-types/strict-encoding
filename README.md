@@ -41,8 +41,9 @@ cleanly separated:
 * **`strict_encoding`** (this repository): pure `no_std` and `no_alloc` (with optional `alloc`,
   `heapless`, and `std` features), `unsafe`-forbidden deterministic and confined binary
   serialization (`StrictEncode`, `StrictDecode`, `StrictSerialize`, `StrictDeserialize`, `MaxLen`,
-  `StrictWriter`, `StrictReader`, `WriteRaw`, `ReadRaw`, and `#[derive(StrictEncode, StrictDecode,
-  StrictSerialize, StrictDeserialize)]`) with zero type-system AST or `serde` dependencies.
+  `StrictWriter`, `StrictReader`, `ConfinedWriter`, `ConfinedReader`, `ConfinedIo`, `WriteRaw`,
+  `ReadRaw`, and `#[derive(StrictEncode, StrictDecode, StrictSerialize, StrictDeserialize)]`) with
+  zero type-system AST or `serde` dependencies.
 * **[`strict_files`](https://github.com/strict-types/strict-files)**: confined atomic file
   serialization and deserialization (`StrictFileSave`, `StrictFileLoad`) built on top of
   `strict_encoding`.

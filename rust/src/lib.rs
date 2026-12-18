@@ -50,12 +50,13 @@
 //!   [`Confined`](amplify::confined::Confined) collections/strings (`heapless` or `alloc`),
 //!   restricted-charset ASCII strings (`alloc`), and user-defined types (via
 //!   `#[derive(StrictEncode, StrictDecode)]` when the `derive` feature is enabled).
-//! - [`StrictSerialize`] and [`StrictDeserialize`]: whole-object serialization and deserialization
-//!   over slices, [`amplify_io`] streams, `Confined` byte buffers (`alloc`), and `std::io` streams
-//!   (`std`) bounded by [`MaxLen`] at the trait implementation level (derivable via
-//!   `#[derive(StrictSerialize, StrictDeserialize)]` with `#[strict_type(max_len = ...)]` or
-//!   `#[strict_encoding(max_len = ...)]`), with trailing-byte detection
-//!   ([`DeserializeError::DataNotEntirelyConsumed`]).
+//! - [`StrictSerialize`] and [`StrictDeserialize`]: whole-object and framed stream serialization
+//!   and deserialization over slices, [`amplify_io`] streams, `Confined` byte buffers (`alloc`),
+//!   and `std::io` streams (`std`) bounded by [`MaxLen`] at the trait implementation level
+//!   (derivable via `#[derive(StrictSerialize, StrictDeserialize)]` with `#[strict_type(max_len =
+//!   ...)]` or `#[strict_encoding(max_len = ...)]`), including both EOF-verified whole-stream
+//!   deserialization ([`DeserializeError::DataNotEntirelyConsumed`]) and self-delimited
+//!   continuous-stream decoding.
 //!
 //! ```compile_fail
 //! use strict_encoding::{StrictDecode, StrictReader};
@@ -93,8 +94,10 @@ pub use amplify::astr;
 pub use amplify::confined::{ConfinedAscii, ConfinedAsciiError};
 #[cfg(feature = "std")]
 pub use amplify_io::StdIo;
-pub use amplify_io::{self, Cursor, ErrorKind, IoError, NullIo, ReadCounter, WriteCounter};
-pub use confined_io::{self, ConfinedIoError, ConfinedReader, ConfinedWriter};
+pub use amplify_io::{self, Cursor, ErrorKind, IoError, IoPair, NullIo, ReadCounter, WriteCounter};
+pub use confined_io::{
+    self, ConfinedIo, ConfinedIoError, ConfinedReader, ConfinedWriter, UnfinishedIoError,
+};
 pub use embedded::DecodeRawLe;
 pub use error::{DecodeError, DeserializeError, SerializeError};
 pub use reader::StrictReader;

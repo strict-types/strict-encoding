@@ -29,6 +29,8 @@ use crate::params::{
     UnnamedFieldInfo,
 };
 
+/// Generates field-by-field `StrictDecode` construction for a named struct or enum struct variant,
+/// initializing `#[strict_type(skip)]` fields via `Default::default()`.
 fn derive_struct_fields(
     fields: &[NamedFieldInfo],
     self_name: TokenStream2,
@@ -51,6 +53,8 @@ fn derive_struct_fields(
     }
 }
 
+/// Generates positional `StrictDecode` bindings and construction for a tuple struct or enum tuple
+/// variant, initializing `#[strict_type(skip)]` fields via `Default::default()`.
 fn derive_tuple_fields(
     fields: &[UnnamedFieldInfo],
     self_name: TokenStream2,
@@ -74,6 +78,7 @@ fn derive_tuple_fields(
 }
 
 impl StrictDerive {
+    /// Generates the `StrictDecode` trait implementation token stream for the parsed target type.
     pub fn derive_decode(&self) -> Result<TokenStream2> {
         self.reject_unsupported("StrictDecode")?;
 
@@ -129,7 +134,7 @@ impl StrictDerive {
                             match tag {
                                 #( x if x == (Self::#var_name as u8) => ::core::result::Result::Ok(Self::#var_name), )*
                                 wrong => ::core::result::Result::Err(#crate_name::DecodeError::EnumTagNotKnown(
-                                    ::core::convert::From::from(#type_name),
+                                    #type_name,
                                     wrong,
                                 )),
                             }
@@ -181,7 +186,7 @@ impl StrictDerive {
                                 #( #arms )*
                                 #[allow(unreachable_patterns)]
                                 wrong => ::core::result::Result::Err(#crate_name::DecodeError::UnionTagNotKnown(
-                                    ::core::convert::From::from(#type_name),
+                                    #type_name,
                                     wrong,
                                 )),
                             }

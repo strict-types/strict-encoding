@@ -27,6 +27,7 @@ use syn::{Error, Result};
 use crate::params::{BoundMode, DataInner, ParsedFields, StrictDerive};
 
 impl StrictDerive {
+    /// Generates the `StrictSerialize` trait implementation setting `type MaxLen = MaxLen<...>`.
     pub fn derive_serialize(&self) -> Result<TokenStream2> {
         self.reject_unsupported("StrictSerialize")?;
 

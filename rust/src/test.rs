@@ -68,9 +68,10 @@ mod tests {
     use amplify::Bytes32;
 
     use super::*;
+    use crate::amplify_io::traits::Read as AmplifyRead;
     use crate::{
-        DecodeError, DeserializeError, ErrorKind, IoError, MaxLen, ReadRaw, SerializeError,
-        StrictDeserialize, StrictSerialize, WriteRaw,
+        ConfinedIo, ConfinedReader, DecodeError, DeserializeError, ErrorKind, IoError, MaxLen,
+        ReadRaw, SerializeError, StrictDeserialize, StrictSerialize, WriteRaw,
     };
 
     #[test]
@@ -260,6 +261,104 @@ mod tests {
             })))
         );
 
+        // Framed / pipelined multi-message stream without requiring EOF (even in generic code)
+        fn decode_two_from_stream<T: StrictDeserialize>(
+            mut stream: impl AmplifyRead,
+        ) -> Result<(T, T), DecodeError> {
+            let first = T::strict_decode_stream_io(&mut stream)?;
+            let second = T::strict_decode_stream_io(&mut stream)?;
+            Ok((first, second))
+        }
+
+        let frame2 = Frame(0xABCD, [99, 88, 77]);
+        let mut pipe_buf = [0u8; 16];
+        let mut sink_slice = &mut pipe_buf[..];
+        assert_eq!(frame.strict_serialize_io(&mut sink_slice).unwrap(), 5);
+        assert_eq!(frame2.strict_serialize_io(&mut sink_slice).unwrap(), 5);
+        pipe_buf[10] = 0xEE; // unconsumed trailing byte after the 2nd message
+        let mut src_slice = &pipe_buf[..11];
+        let (dec1, dec2) = decode_two_from_stream::<Frame>(&mut src_slice).unwrap();
+        assert_eq!((dec1, dec2), (frame, frame2));
+        assert_eq!(src_slice, &[0xEE]);
+
+        // EOF probe must retry Interrupted and must NOT swallow genuine UnexpectedEof / Undersize
+        struct InterruptedThenEof<'a> {
+            data: &'a [u8],
+            interrupted_eof: bool,
+        }
+        impl AmplifyRead for InterruptedThenEof<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoError> {
+                if !self.data.is_empty() {
+                    let n = buf.len().min(self.data.len());
+                    buf[..n].copy_from_slice(&self.data[..n]);
+                    self.data = &self.data[n..];
+                    return Ok(n);
+                }
+                if !self.interrupted_eof {
+                    self.interrupted_eof = true;
+                    return Err(IoError::from_kind(ErrorKind::Interrupted));
+                }
+                Ok(0)
+            }
+        }
+        let irq_reader = InterruptedThenEof {
+            data: &out[..5],
+            interrupted_eof: false,
+        };
+        assert_eq!(Frame::strict_deserialize_io(irq_reader).unwrap(), frame);
+
+        struct UncleanEofAfterPayload<'a>(&'a [u8]);
+        impl AmplifyRead for UncleanEofAfterPayload<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoError> {
+                if !self.0.is_empty() {
+                    let n = buf.len().min(self.0.len());
+                    buf[..n].copy_from_slice(&self.0[..n]);
+                    self.0 = &self.0[n..];
+                    return Ok(n);
+                }
+                Err(IoError::from_kind(ErrorKind::UnexpectedEof))
+            }
+        }
+        match Frame::strict_deserialize_io(UncleanEofAfterPayload(&out[..5])) {
+            Err(DeserializeError::Decode(DecodeError::Io(err))) => {
+                assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
+            }
+            other => panic!("expected genuine UnexpectedEof error to propagate, got {other:?}"),
+        }
+
+        // Outer ConfinedReader with MIN = 6 > 5 must propagate Undersize on EOF probe
+        let min6_reader = ConfinedReader::<_, 6, 8>::cursor(&out[..5]);
+        assert!(matches!(
+            Frame::strict_deserialize_io(min6_reader),
+            Err(DeserializeError::Decode(DecodeError::Confinement(
+                confined::Error::Undersize { .. }
+            )))
+        ));
+
+        // Bidirectional ConfinedIo implements both WriteRaw and ReadRaw without alloc
+        let mut rx_storage = [0u8; 8];
+        assert_eq!(frame2.strict_serialize_io(&mut rx_storage[..]).unwrap(), 5);
+        let mut tx_storage = [0u8; 8];
+        let mut bidir =
+            ConfinedIo::<_, 5, 8, 5, 8>::from_pair(&rx_storage[..5], &mut tx_storage[..]);
+        frame.strict_write(&mut bidir).unwrap();
+        let rx_frame = Frame::strict_decode(&mut bidir).unwrap();
+        assert_eq!(rx_frame, frame2);
+        assert_eq!(bidir.counts(), (5, 5));
+        assert!(bidir.try_release().is_ok());
+        assert_eq!(&tx_storage[..5], &out[..5]);
+
+        let mut tight_bidir =
+            ConfinedIo::<_, 0, 4, 0, 4>::from_pair(&rx_storage[..5], &mut tx_storage[..]);
+        assert_eq!(
+            frame.strict_write(&mut tight_bidir).unwrap_err().kind(),
+            ErrorKind::UnexpectedEof
+        );
+        assert!(matches!(
+            Frame::strict_decode(&mut tight_bidir),
+            Err(DecodeError::Confinement(confined::Error::Oversize { .. }))
+        ));
+
         // Tight MaxLen<4> rejects 5-byte Frame with SerializeError::Confinement
         #[derive(Copy, Clone, PartialEq, Eq, Debug)]
         struct TightFrame(Frame);
@@ -429,7 +528,7 @@ mod alloc_tests {
     use amplify::Bytes32;
 
     use super::*;
-    use crate::{ConfinedIoError, DecodeError, ErrorKind, IoError, ReadRaw, WriteRaw};
+    use crate::{ConfinedIo, ConfinedIoError, DecodeError, ErrorKind, IoError, ReadRaw, WriteRaw};
 
     #[test]
     fn option_box_and_non_copy_arrays() {
@@ -439,12 +538,31 @@ mod alloc_tests {
             [NonZeroU16::new(1).unwrap(), NonZeroU16::new(2).unwrap(), NonZeroU16::new(3).unwrap()];
         encoding(&nz_arr, [1, 0, 2, 0, 3, 0]);
 
-        // Non-Copy heap-allocated array elements without StrictDumb
+        // Non-Copy heap-allocated array elements without StrictDumb (stack-decoded <= 4 KiB)
         let non_copy_arr = [
             Confined::<Vec<u8>, 0, 8>::try_from(vec![1u8, 2]).unwrap(),
             Confined::<Vec<u8>, 0, 8>::try_from(vec![3u8]).unwrap(),
         ];
         encoding(&non_copy_arr, [2, 1, 2, 1, 3]);
+
+        // Partial decode failure on non-Copy Drop elements drops already-decoded slots cleanly
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        #[derive(PartialEq, Eq, Debug)]
+        struct DropElem(u8);
+        impl Drop for DropElem {
+            fn drop(&mut self) { DROPS.fetch_add(usize::from(self.0 > 0), Ordering::SeqCst); }
+        }
+        impl StrictDecode for DropElem {
+            fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+                u8::strict_decode(reader).map(Self)
+            }
+        }
+        DROPS.store(0, Ordering::SeqCst);
+        let mut short = StrictReader::in_memory::<16>([0xAAu8, 0xBB]);
+        assert!(<[DropElem; 3]>::strict_decode(&mut short).is_err());
+        assert_eq!(DROPS.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -563,6 +681,16 @@ mod alloc_tests {
         let decoded_big = Confined::<Vec<u8>, 0, 200_000>::strict_decode(&mut r).unwrap();
         assert_eq!(decoded_big, big_blob);
         assert!(r.into_cursor().is_eof());
+
+        // Bidirectional ConfinedIo chunked >64 KiB read_raw and write_raw
+        let mut bidir_vec =
+            ConfinedIo::<_, 0, 210_000, 0, 210_000>::from_pair(encoded_big.as_slice(), Vec::new());
+        big_blob.strict_write(&mut bidir_vec).unwrap();
+        let decoded_from_bidir =
+            Confined::<Vec<u8>, 0, 200_000>::strict_decode(&mut bidir_vec).unwrap();
+        assert_eq!(decoded_from_bidir, big_blob);
+        let (_, written_vec) = bidir_vec.release().into_parts();
+        assert_eq!(written_vec, encoded_big);
 
         let mut dq = VecDeque::new();
         dq.push_back(2u8);

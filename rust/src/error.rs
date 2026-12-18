@@ -31,8 +31,12 @@ use amplify::confined;
 use amplify_io::IoError;
 use confined_io::{ConfinedIoError, UnfinishedIoError};
 
+/// Extracts a [`confined::Error`] from an [`IoError`] when the I/O failure originated from a
+/// [`ConfinedIoError`] (`Oversize` or `Undersize`), supporting both typed error payloads (`alloc`)
+/// and static error sentinels (`no_alloc`).
 #[inline]
 pub(crate) fn confined_from_io_error(err: &IoError) -> Option<confined::Error> {
+    #[cfg(feature = "alloc")]
     if let Some(cie) = ConfinedIoError::from_amplify_error(err) {
         return Some(cie.into());
     }
@@ -123,6 +127,7 @@ impl From<FromUtf8Error> for DecodeError {
 }
 
 impl From<IoError> for DecodeError {
+    #[inline]
     fn from(err: IoError) -> Self {
         match confined_from_io_error(&err) {
             Some(confined_err) => Self::Confinement(confined_err),
@@ -133,6 +138,7 @@ impl From<IoError> for DecodeError {
 
 #[cfg(feature = "std")]
 impl From<std::io::Error> for DecodeError {
+    #[inline]
     fn from(err: std::io::Error) -> Self { Self::from(IoError::from(err)) }
 }
 
@@ -165,6 +171,7 @@ impl From<SerializeError> for String {
 }
 
 impl From<IoError> for SerializeError {
+    #[inline]
     fn from(err: IoError) -> Self {
         match confined_from_io_error(&err) {
             Some(confined_err) => Self::Confinement(confined_err),
@@ -175,10 +182,12 @@ impl From<IoError> for SerializeError {
 
 #[cfg(feature = "std")]
 impl From<std::io::Error> for SerializeError {
+    #[inline]
     fn from(err: std::io::Error) -> Self { Self::from(IoError::from(err)) }
 }
 
 impl<S> From<UnfinishedIoError<S>> for SerializeError {
+    #[inline]
     fn from(err: UnfinishedIoError<S>) -> Self { Self::Confinement(err.into()) }
 }
 

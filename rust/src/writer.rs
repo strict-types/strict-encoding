@@ -25,23 +25,57 @@
 use alloc::vec::Vec;
 
 use amplify_io::traits::Write;
+#[cfg(feature = "std")]
+use amplify_io::StdIo;
 use amplify_io::{Cursor, IoError, NullIo, WriteCounter};
-use confined_io::{ConfinedIoError, ConfinedWriter};
+use confined_io::{ConfinedIo, ConfinedIoError, ConfinedWriter};
 
 use crate::WriteRaw;
+
+/// Validates `slice.len() <= MAX_LEN` before writing all bytes to `writer`.
+#[inline]
+fn write_confined_slice<const MAX_LEN: usize>(
+    writer: &mut impl Write,
+    slice: &[u8],
+) -> Result<(), IoError> {
+    if slice.len() > MAX_LEN {
+        return Err(ConfinedIoError::Oversize {
+            count: slice.len(),
+            max: MAX_LEN,
+        }
+        .into());
+    }
+    writer.write_all(slice)
+}
 
 impl<W: Write, const MIN: usize, const MAX: usize> WriteRaw for ConfinedWriter<W, MIN, MAX> {
     #[inline]
     fn write_raw<const MAX_LEN: usize>(&mut self, bytes: impl AsRef<[u8]>) -> Result<(), IoError> {
-        let slice = bytes.as_ref();
-        if slice.len() > MAX_LEN {
-            return Err(ConfinedIoError::Oversize {
-                count: slice.len(),
-                max: MAX_LEN,
-            }
-            .into());
-        }
-        self.write_all(slice)
+        write_confined_slice::<MAX_LEN>(self, bytes.as_ref())
+    }
+
+    #[inline]
+    fn write_raw_array<const LEN: usize>(&mut self, raw: [u8; LEN]) -> Result<(), IoError> {
+        self.write_all(&raw)
+    }
+}
+
+impl<
+        S: Write,
+        const READ_MIN: usize,
+        const READ_MAX: usize,
+        const WRITE_MIN: usize,
+        const WRITE_MAX: usize,
+    > WriteRaw for ConfinedIo<S, READ_MIN, READ_MAX, WRITE_MIN, WRITE_MAX>
+{
+    #[inline]
+    fn write_raw<const MAX_LEN: usize>(&mut self, bytes: impl AsRef<[u8]>) -> Result<(), IoError> {
+        write_confined_slice::<MAX_LEN>(self, bytes.as_ref())
+    }
+
+    #[inline]
+    fn write_raw_array<const LEN: usize>(&mut self, raw: [u8; LEN]) -> Result<(), IoError> {
+        self.write_all(&raw)
     }
 }
 
@@ -51,7 +85,7 @@ pub struct StrictWriter<W: WriteRaw>(W);
 
 #[cfg(feature = "alloc")]
 impl StrictWriter<ConfinedWriter<Vec<u8>, 0, 0>> {
-    /// Creates an in-memory [`StrictWriter`] backed by a `Vec<u8>` confined to at most `MAX`
+    /// Creates an in-memory [`StrictWriter`] backed by a growable `Vec<u8>` confined to `0..=MAX`
     /// bytes.
     #[inline]
     pub fn in_memory<const MAX: usize>() -> StrictWriter<ConfinedWriter<Vec<u8>, 0, MAX>> {
@@ -60,8 +94,8 @@ impl StrictWriter<ConfinedWriter<Vec<u8>, 0, 0>> {
 }
 
 impl StrictWriter<ConfinedWriter<Cursor<[u8; 0]>, 0, 0>> {
-    /// Creates a stack-allocated [`StrictWriter`] backed by `[u8; MAX]` in a [`Cursor`] confined
-    /// to at most `MAX` bytes without requiring an allocator.
+    /// Creates a stack-allocated [`StrictWriter`] backed by `[u8; MAX]` inside a [`Cursor`],
+    /// confined to `0..=MAX` bytes without requiring an allocator.
     #[inline]
     pub fn buffer<const MAX: usize>() -> StrictWriter<ConfinedWriter<Cursor<[u8; MAX]>, 0, MAX>> {
         StrictWriter(ConfinedWriter::new(Cursor::new([0u8; MAX])))
@@ -69,8 +103,8 @@ impl StrictWriter<ConfinedWriter<Cursor<[u8; 0]>, 0, 0>> {
 }
 
 impl<'a> StrictWriter<ConfinedWriter<Cursor<&'a mut [u8]>, 0, 0>> {
-    /// Creates a [`StrictWriter`] writing into `buf` via [`Cursor`] confined to at most `MAX`
-    /// bytes without requiring an allocator.
+    /// Creates a [`StrictWriter`] writing into caller-provided `buf` via [`Cursor`], confined to
+    /// `0..=MAX` bytes without requiring an allocator.
     #[inline]
     pub fn slice<const MAX: usize>(
         buf: &'a mut [u8],
@@ -80,8 +114,8 @@ impl<'a> StrictWriter<ConfinedWriter<Cursor<&'a mut [u8]>, 0, 0>> {
 }
 
 impl StrictWriter<ConfinedWriter<WriteCounter<NullIo>, 0, 0>> {
-    /// Creates a byte-counting [`StrictWriter`] that discards output while enforcing a `MAX`-byte
-    /// limit.
+    /// Creates a byte-counting [`StrictWriter`] wrapping `WriteCounter<NullIo>` that discards
+    /// written bytes while enforcing a `0..=MAX` byte limit.
     #[inline]
     pub fn counter<const MAX: usize>() -> StrictWriter<ConfinedWriter<WriteCounter<NullIo>, 0, MAX>>
     {
@@ -90,8 +124,8 @@ impl StrictWriter<ConfinedWriter<WriteCounter<NullIo>, 0, 0>> {
 }
 
 impl StrictWriter<ConfinedWriter<NullIo, 0, 0>> {
-    /// Creates a sink [`StrictWriter`] that discards written bytes while enforcing a `MAX`-byte
-    /// limit.
+    /// Creates a zero-allocation sink [`StrictWriter`] backed by [`NullIo`] that discards written
+    /// bytes while tracking byte count via [`ConfinedWriter::count`] and enforcing `0..=MAX`.
     #[inline]
     pub fn sink<const MAX: usize>() -> StrictWriter<ConfinedWriter<NullIo, 0, MAX>> {
         StrictWriter(ConfinedWriter::sink())
@@ -99,7 +133,7 @@ impl StrictWriter<ConfinedWriter<NullIo, 0, 0>> {
 }
 
 impl<W: Write> StrictWriter<ConfinedWriter<W, 0, 0>> {
-    /// Wraps an [`amplify_io::traits::Write`] stream in a [`StrictWriter`] confined to `MAX`
+    /// Wraps an [`amplify_io::traits::Write`] stream in a [`StrictWriter`] confined to `0..=MAX`
     /// bytes.
     #[inline]
     pub fn stream<const MAX: usize>(writer: W) -> StrictWriter<ConfinedWriter<W, 0, MAX>> {
@@ -108,8 +142,21 @@ impl<W: Write> StrictWriter<ConfinedWriter<W, 0, 0>> {
 }
 
 #[cfg(feature = "std")]
+impl<W: std::io::Write> StrictWriter<ConfinedWriter<StdIo<W>, 0, 0>> {
+    /// Wraps any [`std::io::Write`] stream in a [`StrictWriter`] confined to `0..=MAX` bytes via
+    /// [`StdIo`].
+    #[inline]
+    pub fn std_stream<const MAX: usize>(
+        writer: W,
+    ) -> StrictWriter<ConfinedWriter<StdIo<W>, 0, MAX>> {
+        StrictWriter(ConfinedWriter::new(StdIo::new(writer)))
+    }
+}
+
+#[cfg(feature = "std")]
 impl StrictWriter<ConfinedWriter<std::io::Stdout, 0, 0>> {
-    /// Creates a [`StrictWriter`] writing to standard output (`stdout`) confined to `MAX` bytes.
+    /// Creates a [`StrictWriter`] writing to standard output (`stdout`) confined to `0..=MAX`
+    /// bytes.
     #[inline]
     pub fn stdout<const MAX: usize>() -> StrictWriter<ConfinedWriter<std::io::Stdout, 0, MAX>> {
         StrictWriter(ConfinedWriter::new(std::io::stdout()))
@@ -118,7 +165,8 @@ impl StrictWriter<ConfinedWriter<std::io::Stdout, 0, 0>> {
 
 #[cfg(feature = "std")]
 impl StrictWriter<ConfinedWriter<std::io::Stderr, 0, 0>> {
-    /// Creates a [`StrictWriter`] writing to standard error (`stderr`) confined to `MAX` bytes.
+    /// Creates a [`StrictWriter`] writing to standard error (`stderr`) confined to `0..=MAX`
+    /// bytes.
     #[inline]
     pub fn stderr<const MAX: usize>() -> StrictWriter<ConfinedWriter<std::io::Stderr, 0, MAX>> {
         StrictWriter(ConfinedWriter::new(std::io::stderr()))
@@ -130,7 +178,8 @@ impl<W: WriteRaw> StrictWriter<W> {
     #[inline]
     pub fn with(writer: W) -> Self { Self(writer) }
 
-    /// Unwraps this [`StrictWriter`], returning the inner [`WriteRaw`] sink.
+    /// Unwraps this [`StrictWriter`], returning the inner [`WriteRaw`] sink (for example, to
+    /// inspect [`ConfinedWriter::count`] or finalize into a `Confined` buffer).
     #[inline]
     pub fn unbox(self) -> W { self.0 }
 }

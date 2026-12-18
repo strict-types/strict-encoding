@@ -90,6 +90,7 @@ struct RulePair {
 }
 
 impl RulePair {
+    /// Creates an uninitialized pair of lazy attribute-validation rule sets.
     const fn new() -> Self {
         Self {
             strict_type: OnceCell::new(),
@@ -97,6 +98,8 @@ impl RulePair {
         }
     }
 
+    /// Parses and merges all `#[strict_type(...)]` and `#[strict_encoding(...)]` attributes on an
+    /// item, variant, or field using cached `AttrReq` schemas.
     fn merge(
         &self,
         attrs: &[Attribute],
@@ -205,6 +208,8 @@ pub enum ParsedFields {
 }
 
 impl ParsedFields {
+    /// Verifies that a struct or non-unit enum variant contains between `1` and `255` non-skipped
+    /// fields.
     pub fn validate_field_count(&self, span: Span, kind: &str) -> Result<u8> {
         let count = match self {
             ParsedFields::Unit => 0,
@@ -282,6 +287,7 @@ fn parse_tags_from_attr(attr: &ParametrizedAttr) -> Result<Option<VariantTags>> 
 }
 
 impl FieldAttr {
+    /// Extracts field-level `skip` configuration from `#[strict_type]` and `#[strict_encoding]`.
     pub fn read(attrs: &[Attribute], named: bool) -> Result<Self> {
         let (st, se) = merge_field_attrs(named, attrs)?;
         let skip = st.as_ref().is_some_and(|a| a.has(ATTR_SKIP))
@@ -291,6 +297,8 @@ impl FieldAttr {
 }
 
 impl VariantAttr {
+    /// Extracts an optional `u8` variant `tag` from `#[strict_type]` or `#[strict_encoding]`,
+    /// rejecting duplicate `tag` specifications across both attributes.
     pub fn read(attrs: &[Attribute]) -> Result<Self> {
         let (st, se) = merge_variant_attrs(attrs)?;
         let st_tag = st.as_ref().map(parse_u8_tag_from_attr).transpose()?.flatten();
@@ -513,10 +521,11 @@ fn collect_bounds(
                     return;
                 }
                 if skip_default_containers
-                    && matches!(
-                        last.ident.to_string().as_str(),
-                        "Option" | "Vec" | "VecDeque" | "BTreeSet" | "BTreeMap"
-                    )
+                    && (last.ident == "Option"
+                        || last.ident == "Vec"
+                        || last.ident == "VecDeque"
+                        || last.ident == "BTreeSet"
+                        || last.ident == "BTreeMap")
                 {
                     return;
                 }
@@ -625,6 +634,8 @@ pub struct StrictDerive {
 }
 
 impl StrictDerive {
+    /// Infers `where`-clause trait bounds (`StrictEncode`, `StrictDecode`, and `Default` for
+    /// skipped fields) on generic type parameters and associated types referenced by fields.
     pub fn prepare_generics(&self, mode: BoundMode) -> Generics {
         let trait_crate = &self.conf.strict_crate;
         let is_decode = matches!(mode, BoundMode::Decode | BoundMode::Deserialize);
@@ -691,6 +702,8 @@ impl StrictDerive {
         generics
     }
 
+    /// Wraps `body` in an `#[automatically_derived] impl` block for `trait_name` with inferred
+    /// generic bounds.
     pub fn impl_trait(
         &self,
         trait_name: TokenStream2,
@@ -709,6 +722,7 @@ impl StrictDerive {
         }
     }
 
+    /// Rejects C-style `union`s and uninhabited (`0`-variant) enums with a compile-time error.
     pub fn reject_unsupported(&self, trait_name: &str) -> Result<()> {
         match self.inner {
             DataInner::Union => Err(Error::new(
@@ -723,6 +737,8 @@ impl StrictDerive {
         }
     }
 
+    /// Validates enum variant counts, `tags` mode (`repr`, `order`, or `custom`), and non-skipped
+    /// field counts, resolving wire tags or compile-time discriminant checks.
     pub fn resolve_enum<'a>(
         &'a self,
         kind: EnumKind,

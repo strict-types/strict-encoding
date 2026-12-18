@@ -208,6 +208,22 @@ mod derived_no_alloc {
         });
         assert_eq!(NoAllocPacket::strict_deserialize_io(&raw[..written]).unwrap(), decoded);
 
+        // Multi-packet continuous stream without alloc
+        let pkt2 = NoAllocPacket {
+            mode: NoAllocMode::Alpha,
+            signed_big: i256::from(99i64),
+            items: [1, 2, 3],
+            payload: NoAllocPayload::Empty,
+        };
+        let mut stream_buf = [0u8; 256];
+        let mut write_cursor = &mut stream_buf[..];
+        let n1 = pkt.strict_serialize_io(&mut write_cursor).unwrap();
+        let n2 = pkt2.strict_serialize_io(&mut write_cursor).unwrap();
+        let mut read_cursor = &stream_buf[..n1 + n2];
+        assert_eq!(NoAllocPacket::strict_decode_stream_io(&mut read_cursor).unwrap(), decoded);
+        assert_eq!(NoAllocPacket::strict_decode_stream_io(&mut read_cursor).unwrap(), pkt2);
+        assert!(read_cursor.is_empty());
+
         // Confinement Oversize without alloc
         let tight = NoAllocTight([1, 2, 3, 4, 5]);
         assert!(matches!(
@@ -573,6 +589,16 @@ mod derived {
         extern crate std;
         use std::io::Read as _;
 
+        // Custom std::io::{Read, Write} stream not in amplify_io's concrete impl list
+        struct CustomStdStream(std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for CustomStdStream {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> { self.0.read(buf) }
+        }
+        impl std::io::Write for CustomStdStream {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.write(buf) }
+            fn flush(&mut self) -> std::io::Result<()> { self.0.flush() }
+        }
+
         let packet = NoStdPacket {
             mode: Mode::Alpha,
             signed_big: i256::from(7i64),
@@ -582,9 +608,45 @@ mod derived {
         };
 
         let mut raw = Vec::new();
-        packet.strict_serialize(&mut raw).unwrap();
+        let ser_len = packet.strict_serialize(&mut raw).unwrap();
+        assert_eq!(ser_len, raw.len());
         let decoded = NoStdPacket::strict_deserialize(std::io::Cursor::new(&raw)).unwrap();
         assert_eq!(decoded, packet);
+
+        // StrictWriter::std_stream & StrictReader::std_stream over arbitrary std::io types
+        let custom_w =
+            StrictWriter::std_stream::<256>(CustomStdStream(std::io::Cursor::new(Vec::new())));
+        let mut custom_inner =
+            packet.strict_encode(custom_w).unwrap().unbox().release().into_inner();
+        custom_inner.0.set_position(0);
+        let mut custom_r = StrictReader::std_stream::<256>(custom_inner);
+        assert_eq!(NoStdPacket::strict_decode(&mut custom_r).unwrap(), packet);
+
+        let _ = StrictReader::stdin::<64>;
+        let _ = StrictWriter::stdout::<64>;
+        let _ = StrictWriter::stderr::<64>;
+
+        // Live open std::io::pipe() exchanging multiple framed packets without closing EOF
+        let (mut pipe_r, mut pipe_w) = std::io::pipe().unwrap();
+        let packet2 = NoStdPacket {
+            mode: Mode::Beta,
+            signed_big: i256::from(-1i64),
+            label: ConfinedAscii::try_from_str("second_msg").unwrap(),
+            items: Confined::try_from(vec![99u16]).unwrap(),
+            payload: Payload::Empty,
+        };
+        let w1 = packet.strict_serialize(&mut pipe_w).unwrap();
+        let w2 = packet2.strict_serialize(&mut pipe_w).unwrap();
+        assert_eq!(w1, packet.strict_serialized_len().unwrap());
+        assert_eq!(w2, packet2.strict_serialized_len().unwrap());
+        // Writer half `pipe_w` is still alive (no EOF), yet strict_decode_stream completes
+        // immediately!
+        assert_eq!(NoStdPacket::strict_decode_stream(&mut pipe_r).unwrap(), packet);
+        assert_eq!(NoStdPacket::strict_decode_stream(&mut pipe_r).unwrap(), packet2);
+        // Once a final packet is written and pipe_w is closed, strict_deserialize verifies EOF.
+        packet.strict_serialize(&mut pipe_w).unwrap();
+        drop(pipe_w);
+        assert_eq!(NoStdPacket::strict_deserialize(&mut pipe_r).unwrap(), packet);
 
         let mut cursor = std::io::Cursor::new(&[8u8, 1, 2, 3, 4, 5, 6, 7, 8]);
         let err = TightPacket::strict_deserialize(&mut cursor).unwrap_err();

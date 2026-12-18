@@ -27,6 +27,7 @@ use syn::{Error, Index, Result};
 use crate::params::{BoundMode, DataInner, ParsedFields, ResolvedEnum, StrictDerive};
 
 impl StrictDerive {
+    /// Generates the `StrictEncode` trait implementation token stream for the parsed target type.
     pub fn derive_encode(&self) -> Result<TokenStream2> {
         self.reject_unsupported("StrictEncode")?;
 
