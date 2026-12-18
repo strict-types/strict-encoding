@@ -34,7 +34,17 @@ enum FuzzUnion<T> {
     },
 }
 
-#[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
+#[derive(
+    Clone,
+    PartialEq,
+    Eq,
+    Debug,
+    StrictEncode,
+    StrictDecode,
+    StrictSerialize,
+    StrictDeserialize
+)]
+#[strict_type(max_len = 4096)]
 struct FuzzPacket {
     mode: FuzzMode,
     items: Confined<Vec<u16>, 0, 64>,
@@ -43,14 +53,11 @@ struct FuzzPacket {
     local_seq: u64,
 }
 
-impl StrictSerialize for FuzzPacket {}
-impl StrictDeserialize for FuzzPacket {}
-
 fuzz_target!(|data: &[u8]| {
     if let Ok(confined) = Confined::<Vec<u8>, 0, 4096>::try_from(data.to_vec()) {
-        if let Ok(pkt) = FuzzPacket::from_strict_serialized::<4096>(confined) {
+        if let Ok(pkt) = FuzzPacket::from_strict_serialized(confined) {
             assert_eq!(pkt.local_seq, 0);
-            let reencoded = pkt.to_strict_serialized::<4096>().expect("canonical re-encode");
+            let reencoded = pkt.to_strict_serialized().expect("canonical re-encode");
             assert_eq!(reencoded.as_slice(), data);
         }
     }

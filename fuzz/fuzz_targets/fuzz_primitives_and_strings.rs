@@ -7,7 +7,7 @@ use amplify::ascii::{AlphaNumUnderscore, AlphaUpper, AsciiString};
 use amplify::confined::{Confined, ConfinedAscii};
 use amplify::num::{i1024, i256, u1, u1024, u2, u24, u256, u3, u4, u40, u48, u5, u56, u6, u7};
 use libfuzzer_sys::fuzz_target;
-use strict_encoding::{StrictDecode, StrictDeserialize, StrictEncode, StrictSerialize};
+use strict_encoding::{MaxLen, StrictDecode, StrictDeserialize, StrictEncode, StrictSerialize};
 
 fn assert_canonical<T>(data: &[u8])
 where T: StrictEncode + StrictDecode + Eq + core::fmt::Debug {
@@ -27,12 +27,14 @@ where T: StrictEncode + StrictDecode + Eq + core::fmt::Debug {
             T::strict_decode(reader).map(Self)
         }
     }
-    impl<T: StrictEncode> StrictSerialize for Wrap<T> {}
-    impl<T: StrictDecode> StrictDeserialize for Wrap<T> {}
+    impl<T: StrictEncode> StrictSerialize for Wrap<T> {
+        type MaxLen = MaxLen<4096>;
+    }
+    impl<T: StrictEncode + StrictDecode> StrictDeserialize for Wrap<T> {}
 
     if let Ok(confined) = Confined::<Vec<u8>, 0, 4096>::try_from(data.to_vec()) {
-        if let Ok(decoded) = Wrap::<T>::from_strict_serialized::<4096>(confined) {
-            let reencoded = decoded.to_strict_serialized::<4096>().expect("canonical re-encode");
+        if let Ok(decoded) = Wrap::<T>::from_strict_serialized(confined) {
+            let reencoded = decoded.to_strict_serialized().expect("canonical re-encode");
             assert_eq!(reencoded.as_slice(), data);
         }
     }

@@ -35,8 +35,8 @@ strict_encoding = "3.0"
 The library defines the core binary serialization traits `StrictEncode` and `StrictDecode`, raw
 confined I/O traits `WriteRaw` and `ReadRaw` (implemented by `StrictWriter` and `StrictReader`),
 convenience traits `StrictSerialize` and `StrictDeserialize` (for bounded byte-vector and stream
-serialization), and re-exports the `StrictEncode` and `StrictDecode` derivation macros from
-[`strict_encoding_derive`].
+serialization using trait-level `MaxLen`), and re-exports the `StrictEncode`, `StrictDecode`,
+`StrictSerialize`, and `StrictDeserialize` derivation macros from [`strict_encoding_derive`].
 
 ### v3.0 Architectural Boundary
 
@@ -44,7 +44,8 @@ Starting in v3.0, `strict_encoding` is scoped strictly to deterministic confined
 serialization with zero type-system AST or `serde` dependencies:
 
 - **`strict_encoding`**: `StrictEncode`, `StrictDecode`, `StrictSerialize`, `StrictDeserialize`,
-  `StrictWriter`, `StrictReader`, `WriteRaw`, `ReadRaw`, and `#[derive(StrictEncode, StrictDecode)]`.
+  `MaxLen`, `StrictWriter`, `StrictReader`, `WriteRaw`, `ReadRaw`, and
+  `#[derive(StrictEncode, StrictDecode, StrictSerialize, StrictDeserialize)]`.
 - **[`strict_files`]**: confined atomic file persistence (`StrictFileSave`, `StrictFileLoad`).
 - **[`strict_types`]**: `StrictType`, `StrictDumb`, `#[derive(StrictDumb, StrictType)]`, type
   metadata (`Ident`, `TypeName`, `FieldName`, `VariantName`, `LibName`, `Primitive`, `Sizing`,
@@ -57,8 +58,8 @@ binary-only crates can derive `#[derive(StrictEncode, StrictDecode)]` without sp
 
 ### Feature flags
 
-- `derive` *(enabled by default)*: re-exports `StrictEncode` and `StrictDecode` derive macros from
-  [`strict_encoding_derive`].
+- `derive` *(enabled by default)*: re-exports `StrictEncode`, `StrictDecode`, `StrictSerialize`,
+  and `StrictDeserialize` derive macros from [`strict_encoding_derive`].
 - `std`: enables standard library `std::io::Read` / `std::io::Write` stream and `Stdout` / `Stderr`
   helpers.
 - `all`: enables `std` and `derive`.

@@ -24,8 +24,11 @@
 //! Core strict encoding and decoding traits for deterministic confined binary serialization.
 
 use alloc::vec::Vec;
+use core::fmt::Debug;
+use core::hash::Hash;
 use core::marker::PhantomData;
 use core::mem::size_of;
+use core::ops::Deref;
 
 use amplify::confined::{self, Confined, U24MAX};
 use amplify::io::{ConfinedIoError, ErrorKind, IoError};
@@ -385,43 +388,123 @@ impl<T: ?Sized> StrictDecode for PhantomData<T> {
     fn strict_decode(_reader: &mut impl ReadRaw) -> Result<Self, DecodeError> { Ok(PhantomData) }
 }
 
-/// Whole-object confined serialization into byte buffers or streams.
-pub trait StrictSerialize: StrictEncode {
-    /// Computes the exact strict-serialized byte length of `self`, failing if it exceeds `MAX`.
-    fn strict_serialized_len<const MAX: usize>(&self) -> Result<usize, SerializeError> {
-        let counter = StrictWriter::counter::<MAX>();
-        Ok(self.strict_encode(counter)?.unbox().count())
-    }
-
-    /// Serializes `self` into an in-memory [`Confined`] byte vector of at most `MAX` bytes.
-    fn to_strict_serialized<const MAX: usize>(
-        &self,
-    ) -> Result<Confined<Vec<u8>, 0, MAX>, SerializeError> {
-        let ast_data = StrictWriter::in_memory::<MAX>();
-        Ok(self.strict_encode(ast_data)?.unbox().into_confined()?)
-    }
-
-    /// Serializes `self` into a standard [`std::io::Write`] stream, enforcing a `MAX`-byte limit.
-    #[cfg(feature = "std")]
-    fn strict_serialize<const MAX: usize>(
-        &self,
-        write: impl std::io::Write,
-    ) -> Result<(), SerializeError> {
-        let writer = ConfinedWriter::<_, 0, MAX>::new(StdIo::new(write));
-        self.strict_write(writer)?;
-        Ok(())
-    }
+mod sealed {
+    pub trait Sealed {}
 }
 
-/// Whole-object confined deserialization from byte buffers or streams.
-pub trait StrictDeserialize: StrictDecode {
-    /// Deserializes `Self` from an in-memory [`Confined`] byte vector, rejecting trailing bytes
-    /// with [`DeserializeError::DataNotEntirelyConsumed`].
-    fn from_strict_serialized<const MAX: usize>(
+/// Type-level maximum byte-length marker (`0..=MAX`) used as [`StrictSerialize::MaxLen`].
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default)]
+pub struct MaxLen<const MAX: usize>;
+
+impl<const MAX: usize> sealed::Sealed for MaxLen<MAX> {}
+
+impl<const MAX: usize> MaxLen<MAX> {
+    /// Maximum serialized byte length represented by this marker.
+    pub const MAX: usize = MAX;
+}
+
+/// Sealed trait implemented exclusively by [`MaxLen`] to bind a compile-time `MAX` byte bound to
+/// [`Confined`] buffers and confined streams for [`StrictSerialize`] and [`StrictDeserialize`].
+pub trait StrictMaxLen: sealed::Sealed {
+    /// Maximum serialized byte length.
+    const MAX_LEN: usize;
+
+    /// Confined in-memory byte vector bounded to `0..=Self::MAX_LEN` bytes
+    /// (`Confined<Vec<u8>, 0, MAX>`).
+    type ConfinedBytes: AsRef<[u8]>
+        + Deref<Target = Vec<u8>>
+        + Clone
+        + Eq
+        + PartialEq
+        + Ord
+        + PartialOrd
+        + Hash
+        + Debug
+        + Default;
+
+    #[doc(hidden)]
+    fn serialized_len<T: StrictEncode + ?Sized>(val: &T) -> Result<usize, SerializeError>;
+
+    #[doc(hidden)]
+    fn to_serialized<T: StrictEncode + ?Sized>(
+        val: &T,
+    ) -> Result<Self::ConfinedBytes, SerializeError>;
+
+    #[cfg(feature = "std")]
+    #[doc(hidden)]
+    fn serialize_stream<T: StrictEncode + ?Sized>(
+        val: &T,
+        write: impl std::io::Write,
+    ) -> Result<(), SerializeError>;
+
+    #[doc(hidden)]
+    fn from_serialized<T: StrictDecode>(data: Self::ConfinedBytes) -> Result<T, DeserializeError>;
+
+    #[cfg(feature = "std")]
+    #[doc(hidden)]
+    fn deserialize_stream<T: StrictDecode>(read: impl std::io::Read)
+        -> Result<T, DeserializeError>;
+}
+
+impl<const MAX: usize> StrictMaxLen for MaxLen<MAX> {
+    const MAX_LEN: usize = MAX;
+    type ConfinedBytes = Confined<Vec<u8>, 0, MAX>;
+
+    #[inline]
+    fn serialized_len<T: StrictEncode + ?Sized>(val: &T) -> Result<usize, SerializeError> {
+        const {
+            assert!(
+                (MAX as u128) <= (u64::MAX as u128),
+                "confined serialization larger than u64::MAX must not exist"
+            );
+        }
+        let counter = StrictWriter::counter::<MAX>();
+        Ok(val.strict_encode(counter)?.unbox().count())
+    }
+
+    #[inline]
+    fn to_serialized<T: StrictEncode + ?Sized>(
+        val: &T,
+    ) -> Result<Confined<Vec<u8>, 0, MAX>, SerializeError> {
+        const {
+            assert!(
+                (MAX as u128) <= (u64::MAX as u128),
+                "confined serialization larger than u64::MAX must not exist"
+            );
+        }
+        let ast_data = StrictWriter::in_memory::<MAX>();
+        Ok(val.strict_encode(ast_data)?.unbox().into_confined()?)
+    }
+
+    #[cfg(feature = "std")]
+    #[inline]
+    fn serialize_stream<T: StrictEncode + ?Sized>(
+        val: &T,
+        write: impl std::io::Write,
+    ) -> Result<(), SerializeError> {
+        const {
+            assert!(
+                (MAX as u128) <= (u64::MAX as u128),
+                "confined serialization larger than u64::MAX must not exist"
+            );
+        }
+        let writer = ConfinedWriter::<_, 0, MAX>::new(StdIo::new(write));
+        val.strict_write(writer)?;
+        Ok(())
+    }
+
+    #[inline]
+    fn from_serialized<T: StrictDecode>(
         ast_data: Confined<Vec<u8>, 0, MAX>,
-    ) -> Result<Self, DeserializeError> {
+    ) -> Result<T, DeserializeError> {
+        const {
+            assert!(
+                (MAX as u128) <= (u64::MAX as u128),
+                "confined serialization larger than u64::MAX must not exist"
+            );
+        }
         let mut reader = StrictReader::in_memory::<MAX>(ast_data);
-        let me = Self::strict_decode(&mut reader)?;
+        let me = T::strict_decode(&mut reader)?;
         let cursor = reader.into_cursor();
         if !cursor.is_eof() {
             return Err(DeserializeError::DataNotEntirelyConsumed);
@@ -429,18 +512,125 @@ pub trait StrictDeserialize: StrictDecode {
         Ok(me)
     }
 
-    /// Deserializes `Self` from a [`std::io::Read`] stream within `MAX` bytes, verifying the
-    /// stream reaches EOF immediately afterward.
     #[cfg(feature = "std")]
-    fn strict_deserialize<const MAX: usize>(
+    #[inline]
+    fn deserialize_stream<T: StrictDecode>(
         mut read: impl std::io::Read,
-    ) -> Result<Self, DeserializeError> {
+    ) -> Result<T, DeserializeError> {
+        const {
+            assert!(
+                (MAX as u128) <= (u64::MAX as u128),
+                "confined serialization larger than u64::MAX must not exist"
+            );
+        }
         let reader = ConfinedReader::<_, 0, MAX>::new(StdIo::new(&mut read));
-        let me = Self::strict_read(reader)?;
+        let me = T::strict_read(reader)?;
         match read.read_exact(&mut [0u8; 1]) {
             Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => Ok(me),
             Err(err) => Err(err.into()),
             Ok(()) => Err(DeserializeError::DataNotEntirelyConsumed),
         }
+    }
+}
+
+/// Type alias for the confined byte buffer produced by [`StrictSerialize::to_strict_serialized`]
+/// and accepted by [`StrictDeserialize::from_strict_serialized`].
+pub type SerializedBytes<T> = <<T as StrictSerialize>::MaxLen as StrictMaxLen>::ConfinedBytes;
+
+/// Whole-object confined serialization into byte buffers or streams bounded by [`Self::MaxLen`].
+///
+/// ```
+/// use strict_encoding::{
+///     DecodeError, IoError, MaxLen, ReadRaw, StrictDecode, StrictDeserialize, StrictEncode,
+///     StrictSerialize, WriteRaw,
+/// };
+///
+/// #[derive(Clone, PartialEq, Eq, Debug)]
+/// struct Header(u16, u8);
+///
+/// impl StrictEncode for Header {
+///     fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
+///         let writer = self.0.strict_encode(writer)?;
+///         self.1.strict_encode(writer)
+///     }
+/// }
+/// impl StrictDecode for Header {
+///     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+///         Ok(Self(u16::strict_decode(reader)?, u8::strict_decode(reader)?))
+///     }
+/// }
+/// impl StrictSerialize for Header {
+///     type MaxLen = MaxLen<16>;
+/// }
+/// impl StrictDeserialize for Header {}
+///
+/// let hdr = Header(0x0102, 0x7F);
+/// let raw = hdr.to_strict_serialized().unwrap();
+/// assert_eq!(Header::from_strict_serialized(raw).unwrap(), hdr);
+/// ```
+pub trait StrictSerialize: StrictEncode {
+    /// Maximum serialized byte length marker ([`MaxLen`]).
+    type MaxLen: StrictMaxLen;
+
+    /// Computes the exact strict-serialized byte length of `self`, failing if it exceeds
+    /// [`Self::MaxLen`].
+    #[inline]
+    fn strict_serialized_len(&self) -> Result<usize, SerializeError> {
+        <Self::MaxLen as StrictMaxLen>::serialized_len(self)
+    }
+
+    /// Serializes `self` into an in-memory [`Confined`] byte vector bounded by [`Self::MaxLen`].
+    #[inline]
+    fn to_strict_serialized(
+        &self,
+    ) -> Result<<Self::MaxLen as StrictMaxLen>::ConfinedBytes, SerializeError> {
+        <Self::MaxLen as StrictMaxLen>::to_serialized(self)
+    }
+
+    /// Serializes `self` into a standard [`std::io::Write`] stream, enforcing [`Self::MaxLen`].
+    #[cfg(feature = "std")]
+    #[inline]
+    fn strict_serialize(&self, write: impl std::io::Write) -> Result<(), SerializeError> {
+        <Self::MaxLen as StrictMaxLen>::serialize_stream(self, write)
+    }
+}
+
+/// Whole-object confined deserialization from byte buffers or streams bounded by
+/// [`StrictSerialize::MaxLen`].
+///
+/// Because [`StrictSerialize`] is a supertrait of `StrictDeserialize`, deserialization always uses
+/// the exact same [`StrictSerialize::MaxLen`] bound as serialization:
+///
+/// ```compile_fail
+/// use strict_encoding::{DecodeError, ReadRaw, StrictDecode, StrictDeserialize};
+///
+/// struct MissingSerialize(u8);
+///
+/// impl StrictDecode for MissingSerialize {
+///     fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+///         u8::strict_decode(reader).map(Self)
+///     }
+/// }
+///
+/// // Fails to compile because `StrictSerialize` (and its `MaxLen`) is not implemented.
+/// impl StrictDeserialize for MissingSerialize {}
+/// ```
+pub trait StrictDeserialize: StrictSerialize + StrictDecode {
+    /// Deserializes `Self` from an in-memory [`Confined`] byte vector bounded by
+    /// [`StrictSerialize::MaxLen`], rejecting trailing bytes with
+    /// [`DeserializeError::DataNotEntirelyConsumed`].
+    #[inline]
+    fn from_strict_serialized(
+        ast_data: <Self::MaxLen as StrictMaxLen>::ConfinedBytes,
+    ) -> Result<Self, DeserializeError> {
+        <Self::MaxLen as StrictMaxLen>::from_serialized(ast_data)
+    }
+
+    /// Deserializes `Self` from a [`std::io::Read`] stream within [`StrictSerialize::MaxLen`]
+    /// bytes, verifying the stream reaches EOF immediately afterward.
+    #[cfg(feature = "std")]
+    #[inline]
+    fn strict_deserialize(read: impl std::io::Read) -> Result<Self, DeserializeError> {
+        <Self::MaxLen as StrictMaxLen>::deserialize_stream(read)
     }
 }

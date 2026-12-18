@@ -30,15 +30,16 @@ To use the library, reference [`strict_encoding`] in the `[dependencies]` sectio
 strict_encoding = "3.0"
 ```
 
-This crate exports the binary serialization derivation macros `StrictEncode` and `StrictDecode`
-(generating direct implementations over `WriteRaw` and `ReadRaw`). Type-system introspection and
-dummy-value derivation macros (`StrictType` and `StrictDumb`) live in [`strict_types`] starting in
-v3.0.
+This crate exports the binary serialization derivation macros `StrictEncode`, `StrictDecode`,
+`StrictSerialize`, and `StrictDeserialize` (generating direct implementations over `WriteRaw`,
+`ReadRaw`, and `MaxLen`). Type-system introspection and dummy-value derivation macros (`StrictType`
+and `StrictDumb`) live in [`strict_types`] starting in v3.0.
 
 ### Attributes
 
-Both `#[strict_type(...)]` and `#[strict_encoding(...)]` are supported so types deriving all four
-traits (`StrictDumb`, `StrictType`, `StrictEncode`, `StrictDecode`) share a single attribute:
+Both `#[strict_type(...)]` and `#[strict_encoding(...)]` are supported so types deriving
+`StrictDumb`, `StrictType`, `StrictEncode`, `StrictDecode`, `StrictSerialize`, and
+`StrictDeserialize` share a single attribute:
 
 - **Container level**:
   - `crate` / `crate = ...`: defaults to `strict_encoding` when omitted, or `crate` when passed
@@ -46,7 +47,11 @@ traits (`StrictDumb`, `StrictType`, `StrictEncode`, `StrictDecode`) share a sing
     `#[strict_type(crate = ...)]`; if `#[strict_type(crate = custom_types)]` points to a crate that
     does not re-export `strict_encoding`'s root traits, add
     `#[strict_encoding(crate = strict_encoding)]`.
-  - `tags = repr | order | custom`: required for enums and rejected on structs.
+  - `max_len = ...`: required when deriving `StrictSerialize` or `StrictDeserialize`; sets
+    `type MaxLen = MaxLen<...>` (accepts a `usize` integer literal, constant path, or `const`
+    expression) and checks compile-time agreement between serialization and deserialization bounds.
+  - `tags = repr | order | custom`: required for enums when deriving `StrictEncode` or
+    `StrictDecode`, and rejected on structs.
   - `rename = "..."`: overrides the deterministic type name reported in `EnumTagNotKnown` /
     `UnionTagNotKnown` (`#[strict_encoding(rename = "...")]` takes precedence over
     `#[strict_type(rename = "...")]`, falling back to the bare Rust identifier).

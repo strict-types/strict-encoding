@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use amplify::confined::Confined;
 use libfuzzer_sys::fuzz_target;
 use strict_encoding::{
-    StrictDecode, StrictDeserialize, StrictEncode, StrictReader, StrictSerialize,
+    MaxLen, StrictDecode, StrictDeserialize, StrictEncode, StrictReader, StrictSerialize,
 };
 
 fn assert_canonical_collection<T>(data: &[u8])
@@ -27,12 +27,14 @@ where T: StrictEncode + StrictDecode + Eq + core::fmt::Debug {
             T::strict_decode(reader).map(Self)
         }
     }
-    impl<T: StrictEncode> StrictSerialize for Wrap<T> {}
-    impl<T: StrictDecode> StrictDeserialize for Wrap<T> {}
+    impl<T: StrictEncode> StrictSerialize for Wrap<T> {
+        type MaxLen = MaxLen<4096>;
+    }
+    impl<T: StrictEncode + StrictDecode> StrictDeserialize for Wrap<T> {}
 
     if let Ok(confined) = Confined::<Vec<u8>, 0, 4096>::try_from(data.to_vec()) {
-        if let Ok(decoded) = Wrap::<T>::from_strict_serialized::<4096>(confined) {
-            let reencoded = decoded.to_strict_serialized::<4096>().expect("canonical re-encode");
+        if let Ok(decoded) = Wrap::<T>::from_strict_serialized(confined) {
+            let reencoded = decoded.to_strict_serialized().expect("canonical re-encode");
             assert_eq!(reencoded.as_slice(), data);
         }
     }

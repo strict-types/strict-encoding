@@ -174,8 +174,8 @@ mod derived {
     }
 
     #[derive(Clone, PartialEq, Eq, Debug)]
-    #[derive(StrictEncode, StrictDecode)]
-    #[strict_type(lib = "NoStdTestLib", rename = "Packet")]
+    #[derive(StrictEncode, StrictDecode, StrictSerialize, StrictDeserialize)]
+    #[strict_type(lib = "NoStdTestLib", rename = "Packet", max_len = 256)]
     struct NoStdPacket {
         mode: Mode,
         signed_big: i256,
@@ -184,8 +184,10 @@ mod derived {
         payload: Payload,
     }
 
-    impl StrictSerialize for NoStdPacket {}
-    impl StrictDeserialize for NoStdPacket {}
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    #[derive(StrictEncode, StrictDecode, StrictSerialize, StrictDeserialize)]
+    #[strict_encoding(max_len = 4)]
+    struct TightPacket(Confined<Vec<u8>, 0, 16>);
 
     #[derive(Clone, PartialEq, Eq, Debug)]
     #[derive(StrictEncode, StrictDecode)]
@@ -226,10 +228,10 @@ mod derived {
                 transient: vec![1, 2, 3],
             },
         };
-        let named_bytes = named_packet.to_strict_serialized::<256>().unwrap();
-        let named_len = named_packet.strict_serialized_len::<256>().unwrap();
+        let named_bytes = named_packet.to_strict_serialized().unwrap();
+        let named_len = named_packet.strict_serialized_len().unwrap();
         assert_eq!(named_bytes.len(), named_len);
-        let named_decoded = NoStdPacket::from_strict_serialized::<256>(named_bytes).unwrap();
+        let named_decoded = NoStdPacket::from_strict_serialized(named_bytes).unwrap();
         assert_eq!(named_decoded.payload, Payload::Named {
             r#type: ConfinedAscii::try_from_str("Asset_Type").unwrap(),
             hash: Bytes32::from([0xABu8; 32]),
@@ -250,25 +252,26 @@ mod derived {
 
         let counter = StrictWriter::counter::<256>();
         let counted_len = packet.strict_encode(counter).unwrap().unbox().count();
-        let expected_len = packet.strict_serialized_len::<256>().unwrap();
-        let serialized = packet.to_strict_serialized::<256>().unwrap();
+        let expected_len = packet.strict_serialized_len().unwrap();
+        let serialized = packet.to_strict_serialized().unwrap();
         assert_eq!(counted_len, expected_len);
         assert_eq!(serialized.len(), expected_len);
 
         // Skipped field in Payload::Tuple decodes back as Default::default() (0)
-        let decoded = NoStdPacket::from_strict_serialized::<256>(serialized.clone()).unwrap();
+        let decoded = NoStdPacket::from_strict_serialized(serialized.clone()).unwrap();
         assert_eq!(
             decoded.payload,
             Payload::Tuple(u24::with(0x123456), 0, u256::from(0xdeadbeef_u64))
         );
 
         // Write and length limit enforcement unify under SerializeError::Confinement
+        let oversize_tight = TightPacket(Confined::try_from(vec![1u8, 2, 3, 4]).unwrap());
         assert!(matches!(
-            packet.to_strict_serialized::<4>(),
+            oversize_tight.to_strict_serialized(),
             Err(SerializeError::Confinement(confined::Error::Oversize { max_len: 4, .. }))
         ));
         assert!(matches!(
-            packet.strict_serialized_len::<4>(),
+            oversize_tight.strict_serialized_len(),
             Err(SerializeError::Confinement(confined::Error::Oversize { max_len: 4, .. }))
         ));
 
@@ -281,7 +284,7 @@ mod derived {
 
         // Unexpected EOF enforcement still surfaces as DecodeError::Io
         let truncated = Confined::<Vec<u8>, 0, 256>::try_from(serialized[..3].to_vec()).unwrap();
-        let eof_err = NoStdPacket::from_strict_serialized::<256>(truncated);
+        let eof_err = NoStdPacket::from_strict_serialized(truncated);
         match eof_err {
             Err(DeserializeError::Decode(DecodeError::Io(err))) => {
                 assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
@@ -294,7 +297,7 @@ mod derived {
         let mut extra = serialized.release();
         extra.push(0xFF);
         let extra_confined = Confined::<Vec<u8>, 0, 256>::try_from(extra).unwrap();
-        let trailing_err = NoStdPacket::from_strict_serialized::<256>(extra_confined);
+        let trailing_err = NoStdPacket::from_strict_serialized(extra_confined);
         assert_eq!(trailing_err, Err(DeserializeError::DataNotEntirelyConsumed));
 
         // Stream adapters over amplify::io::CursorDeque and fixed slices in no_std
@@ -332,13 +335,13 @@ mod derived {
         };
 
         let mut raw = Vec::new();
-        packet.strict_serialize::<256>(&mut raw).unwrap();
-        let decoded = NoStdPacket::strict_deserialize::<256>(std::io::Cursor::new(&raw)).unwrap();
+        packet.strict_serialize(&mut raw).unwrap();
+        let decoded = NoStdPacket::strict_deserialize(std::io::Cursor::new(&raw)).unwrap();
         assert_eq!(decoded, packet);
 
-        // Oversize limit rejects without over-reading past MAX from the inner reader
-        let mut cursor = std::io::Cursor::new(&raw);
-        let err = NoStdPacket::strict_deserialize::<4>(&mut cursor).unwrap_err();
+        // Oversize limit rejects without over-reading past MaxLen from the inner reader
+        let mut cursor = std::io::Cursor::new(&[8u8, 1, 2, 3, 4, 5, 6, 7, 8]);
+        let err = TightPacket::strict_deserialize(&mut cursor).unwrap_err();
         assert!(matches!(
             err,
             DeserializeError::Decode(DecodeError::Confinement(confined::Error::Oversize {
@@ -348,12 +351,20 @@ mod derived {
         ));
         assert!(cursor.position() <= 4);
 
+        // Stream serialize also enforces MaxLen
+        let oversize_tight = TightPacket(Confined::try_from(vec![1u8, 2, 3, 4]).unwrap());
+        let mut sink_vec = Vec::new();
+        assert!(matches!(
+            oversize_tight.strict_serialize(&mut sink_vec),
+            Err(SerializeError::Confinement(confined::Error::Oversize { max_len: 4, .. }))
+        ));
+
         // Trailing bytes rejected with DataNotEntirelyConsumed
         let mut with_trailing = raw;
         with_trailing.push(0xAA);
         let mut trailing_cursor = std::io::Cursor::new(&with_trailing);
         assert_eq!(
-            NoStdPacket::strict_deserialize::<256>(&mut trailing_cursor),
+            NoStdPacket::strict_deserialize(&mut trailing_cursor),
             Err(DeserializeError::DataNotEntirelyConsumed)
         );
         let mut rest = Vec::new();

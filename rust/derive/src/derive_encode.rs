@@ -24,7 +24,7 @@
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
 use syn::{Error, Index, Result};
 
-use crate::params::{DataInner, ParsedFields, ResolvedEnum, StrictDerive};
+use crate::params::{BoundMode, DataInner, ParsedFields, ResolvedEnum, StrictDerive};
 
 impl StrictDerive {
     pub fn derive_encode(&self) -> Result<TokenStream2> {
@@ -169,6 +169,6 @@ impl StrictDerive {
             DataInner::Union | DataInner::Uninhabited => unreachable!(),
         };
 
-        Ok(self.impl_trait(quote!(StrictEncode), false, body))
+        Ok(self.impl_trait(quote!(StrictEncode), BoundMode::Encode, body))
     }
 }

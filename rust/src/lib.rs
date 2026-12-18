@@ -51,8 +51,10 @@
 //!   restricted-charset strings, and user-defined types (via `#[derive(StrictEncode,
 //!   StrictDecode)]` when the `derive` feature is enabled).
 //! - [`StrictSerialize`] and [`StrictDeserialize`]: whole-object serialization and deserialization
-//!   over byte buffers and streams (`std` feature) with trailing-byte detection
-//!   ([`DeserializeError::DataNotEntirelyConsumed`]).
+//!   over byte buffers and streams (`std` feature) bounded by [`MaxLen`] at the trait
+//!   implementation level (derivable via `#[derive(StrictSerialize, StrictDeserialize)]` with
+//!   `#[strict_type(max_len = ...)]` or `#[strict_encoding(max_len = ...)]`), with trailing-byte
+//!   detection ([`DeserializeError::DataNotEntirelyConsumed`]).
 //!
 //! ```compile_fail
 //! use strict_encoding::{StrictDecode, StrictReader};
@@ -69,7 +71,9 @@ extern crate core;
 extern crate amplify;
 
 #[cfg(feature = "derive")]
-pub use strict_encoding_derive::{self as derive, StrictDecode, StrictEncode};
+pub use strict_encoding_derive::{
+    self as derive, StrictDecode, StrictDeserialize, StrictEncode, StrictSerialize,
+};
 
 mod embedded;
 mod error;

@@ -39,7 +39,8 @@ use std::num::NonZeroU16;
 use amplify::confined::{small_vec, Confined};
 use amplify::num::u24;
 use strict_encoding::{
-    DecodeError, StrictDecode, StrictDeserialize, StrictEncode, StrictReader, StrictSerialize,
+    DecodeError, DeserializeError, MaxLen, SerializeError, SerializedBytes, StrictDecode,
+    StrictDeserialize, StrictEncode, StrictMaxLen, StrictReader, StrictSerialize,
 };
 use strict_encoding_test::test_encoding_roundtrip;
 
@@ -64,15 +65,23 @@ fn wrapper_and_tuple_structs() -> common::Result {
 
     // Skipped unnamed field alongside non-Default field, using both #[strict_type] and
     // #[strict_encoding]
-    #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
+    #[derive(
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        StrictEncode,
+        StrictDecode,
+        StrictSerialize,
+        StrictDeserialize
+    )]
+    #[strict_encoding(max_len = 16)]
     struct TupleSkip(NonZeroU16, #[strict_type(skip)] u32, #[strict_encoding(skip)] Vec<u8>, u8);
-    impl StrictSerialize for TupleSkip {}
-    impl StrictDeserialize for TupleSkip {}
 
     let orig = TupleSkip(NonZeroU16::new(0x0102).unwrap(), 0xDEAD_BEEF, vec![9, 9], 0x7F);
-    let raw = orig.to_strict_serialized::<16>().unwrap();
+    let raw = orig.to_strict_serialized().unwrap();
     assert_eq!(raw.as_slice(), &[0x02, 0x01, 0x7F]);
-    let decoded = TupleSkip::from_strict_serialized::<16>(raw).unwrap();
+    let decoded = TupleSkip::from_strict_serialized(raw).unwrap();
     assert_eq!(decoded, TupleSkip(NonZeroU16::new(0x0102).unwrap(), 0, Vec::new(), 0x7F));
 
     Ok(())
@@ -80,8 +89,17 @@ fn wrapper_and_tuple_structs() -> common::Result {
 
 #[test]
 fn named_structs_skipped_and_shadowing_fields() -> common::Result {
-    #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
-    #[strict_type(lib = TEST_LIB, rename = "Packet", dumb = Packet::default())]
+    #[derive(
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        StrictEncode,
+        StrictDecode,
+        StrictSerialize,
+        StrictDeserialize
+    )]
+    #[strict_type(lib = TEST_LIB, rename = "Packet", dumb = Packet::default(), max_len = 32)]
     struct Packet {
         #[strict_type(rename = "typeTag", dumb = 1)]
         r#type: u8,
@@ -91,8 +109,6 @@ fn named_structs_skipped_and_shadowing_fields() -> common::Result {
         skipped_str: String,
         tail: NonZeroU16,
     }
-    impl StrictSerialize for Packet {}
-    impl StrictDeserialize for Packet {}
 
     let pkt = Packet {
         r#type: 0xAA,
@@ -101,10 +117,10 @@ fn named_structs_skipped_and_shadowing_fields() -> common::Result {
         skipped_str: String::from("not_on_wire"),
         tail: NonZeroU16::new(0x0708).unwrap(),
     };
-    let raw = pkt.to_strict_serialized::<32>().unwrap();
+    let raw = pkt.to_strict_serialized().unwrap();
     assert_eq!(raw.as_slice(), &[0xAA, 0x02, 0x01, 0x06, 0x05, 0x04, 0x03, 0x08, 0x07]);
 
-    let decoded = Packet::from_strict_serialized::<32>(raw).unwrap();
+    let decoded = Packet::from_strict_serialized(raw).unwrap();
     assert_eq!(decoded, Packet {
         r#type: 0xAA,
         reader: 0x0102,
@@ -159,7 +175,21 @@ fn tuple_and_struct_generics() -> common::Result {
         for<'b> V: From<&'b str>,
         &'a V: Default,
     {
+        type MaxLen = MaxLen<64>;
     }
+
+    #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictSerialize)]
+    #[strict_type(max_len = 64)]
+    struct DerivedBorrow<'a, V> {
+        tag: u8,
+        value: &'a V,
+    }
+    let val_u16 = 0x0201u16;
+    let db = DerivedBorrow {
+        tag: 0x55,
+        value: &val_u16,
+    };
+    assert_eq!(db.to_strict_serialized().unwrap().as_slice(), &[0x55, 0x01, 0x02]);
 
     // Inferred generic bounds without manual bounds on struct header
     #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -167,13 +197,38 @@ fn tuple_and_struct_generics() -> common::Result {
 
     struct UnencodedMarker;
 
-    #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
+    #[derive(
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        StrictEncode,
+        StrictDecode,
+        StrictSerialize,
+        StrictDeserialize
+    )]
+    #[strict_type(max_len = 16)]
     struct GenericPair<A, B>(A, #[strict_type(skip)] B);
 
     let gp = GenericPair(NonZeroU16::new(0x0102).unwrap(), UnencodedDefault(0));
     test_encoding_roundtrip::<_, 16>(&gp, [0x02, 0x01])?;
+    let gp_bytes = gp.to_strict_serialized().unwrap();
+    assert_eq!(
+        GenericPair::<NonZeroU16, UnencodedDefault>::from_strict_serialized(gp_bytes).unwrap(),
+        gp
+    );
 
-    #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
+    #[derive(
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        StrictEncode,
+        StrictDecode,
+        StrictSerialize,
+        StrictDeserialize
+    )]
+    #[strict_type(max_len = 16)]
     struct WithPhantomAndSkipVec<A, Marker> {
         item: A,
         marker: std::marker::PhantomData<Marker>,
@@ -186,15 +241,11 @@ fn tuple_and_struct_generics() -> common::Result {
         marker: std::marker::PhantomData,
         cache: Vec::new(),
     };
-    let raw_wp = wp
-        .strict_encode(strict_encoding::StrictWriter::in_memory::<16>())
-        .unwrap()
-        .unbox()
-        .release();
-    assert_eq!(raw_wp, [0x04, 0x03]);
-    let mut r_wp = StrictReader::in_memory::<16>(&raw_wp);
+    let raw_wp = wp.to_strict_serialized().unwrap();
+    assert_eq!(raw_wp.as_slice(), &[0x04, 0x03]);
     let dec_wp =
-        WithPhantomAndSkipVec::<NonZeroU16, UnencodedMarker>::strict_decode(&mut r_wp).unwrap();
+        WithPhantomAndSkipVec::<NonZeroU16, UnencodedMarker>::from_strict_serialized(raw_wp)
+            .unwrap();
     assert_eq!(dec_wp.item, wp.item);
     assert!(dec_wp.cache.is_empty());
 
@@ -261,8 +312,18 @@ fn primitive_enums_repr_and_errors() -> common::Result {
 
 #[test]
 fn enum_associated_order_and_custom_tags() -> common::Result {
-    #[derive(Copy, Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
-    #[strict_type(lib = TEST_LIB, tags = order)]
+    #[derive(
+        Copy,
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        StrictEncode,
+        StrictDecode,
+        StrictSerialize,
+        StrictDeserialize
+    )]
+    #[strict_type(lib = TEST_LIB, tags = order, max_len = u16::MAX as usize)]
     enum Assoc {
         One {
             hash: [u8; 32],
@@ -273,9 +334,6 @@ fn enum_associated_order_and_custom_tags() -> common::Result {
         #[strict_type(dumb, tag = 3)]
         Three,
     }
-
-    impl StrictSerialize for Assoc {}
-    impl StrictDeserialize for Assoc {}
 
     test_encoding_roundtrip::<_, 256>(&Assoc::Two(0, 1, 2), [2, 0, 1, 0, 2, 0, 0, 0])?;
     test_encoding_roundtrip::<_, 256>(
@@ -297,12 +355,22 @@ fn enum_associated_order_and_custom_tags() -> common::Result {
     );
 
     // Generic custom-tagged union with skipped tuple/named fields and full attribute coexistence
-    #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
+    #[derive(
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        StrictEncode,
+        StrictDecode,
+        StrictSerialize,
+        StrictDeserialize
+    )]
     #[strict_type(
         lib = TEST_LIB,
         rename = "GenericPayload",
         dumb = CustomPayload::Empty,
         tags = custom,
+        max_len = 32,
         into_u8,
         try_from_u8
     )]
@@ -321,16 +389,14 @@ fn enum_associated_order_and_custom_tags() -> common::Result {
             transient: Vec<u8>,
         },
     }
-    impl<T: StrictEncode + StrictDecode> StrictSerialize for CustomPayload<T> {}
-    impl<T: StrictEncode + StrictDecode> StrictDeserialize for CustomPayload<T> {}
 
     test_encoding_roundtrip::<_, 32>(&CustomPayload::<u8>::Empty, [0x10])?;
 
     let tup = CustomPayload::Tuple(u24::with(0x010203), 999, 0xABu8);
-    let raw_tup = tup.to_strict_serialized::<32>().unwrap();
+    let raw_tup = tup.to_strict_serialized().unwrap();
     assert_eq!(raw_tup.as_slice(), &[0x20, 0x03, 0x02, 0x01, 0xAB]);
     assert_eq!(
-        CustomPayload::<u8>::from_strict_serialized::<32>(raw_tup).unwrap(),
+        CustomPayload::<u8>::from_strict_serialized(raw_tup).unwrap(),
         CustomPayload::Tuple(u24::with(0x010203), 0, 0xAB)
     );
 
@@ -340,10 +406,10 @@ fn enum_associated_order_and_custom_tags() -> common::Result {
         reader: 0xFEu8,
         transient: vec![1, 2, 3],
     };
-    let raw_named = named.to_strict_serialized::<32>().unwrap();
+    let raw_named = named.to_strict_serialized().unwrap();
     assert_eq!(raw_named.as_slice(), &[0x30, 7, 0x02, 0x01, 0xFE]);
     assert_eq!(
-        CustomPayload::<u8>::from_strict_serialized::<32>(raw_named).unwrap(),
+        CustomPayload::<u8>::from_strict_serialized(raw_named).unwrap(),
         CustomPayload::Named {
             r#type: 7,
             writer: 0x0102,
@@ -400,8 +466,11 @@ fn full_256_variant_union_compiles_cleanly_and_roundtrips() -> common::Result {
 
 mod no_prelude_hygiene {
     #![no_implicit_prelude]
+    #![deny(unused_braces)]
 
     use ::strict_encoding as custom_se;
+
+    pub const HYGIENIC_MAX: usize = 8;
 
     #[derive(
         ::core::clone::Clone,
@@ -409,9 +478,11 @@ mod no_prelude_hygiene {
         ::core::cmp::Eq,
         ::core::fmt::Debug,
         ::strict_encoding_derive::StrictEncode,
-        ::strict_encoding_derive::StrictDecode
+        ::strict_encoding_derive::StrictDecode,
+        ::strict_encoding_derive::StrictSerialize,
+        ::strict_encoding_derive::StrictDeserialize
     )]
-    #[strict_type(crate = custom_se)]
+    #[strict_type(crate = custom_se, max_len = 8)]
     pub struct HygienicStruct {
         pub a: u8,
         #[strict_type(skip)]
@@ -425,9 +496,11 @@ mod no_prelude_hygiene {
         ::core::cmp::Eq,
         ::core::fmt::Debug,
         ::strict_encoding_derive::StrictEncode,
-        ::strict_encoding_derive::StrictDecode
+        ::strict_encoding_derive::StrictDecode,
+        ::strict_encoding_derive::StrictSerialize,
+        ::strict_encoding_derive::StrictDeserialize
     )]
-    #[strict_type(crate = custom_se, tags = repr)]
+    #[strict_type(crate = custom_se, tags = repr, max_len = HYGIENIC_MAX)]
     #[repr(u8)]
     pub enum HygienicPrim {
         First = 1,
@@ -440,9 +513,11 @@ mod no_prelude_hygiene {
         ::core::cmp::Eq,
         ::core::fmt::Debug,
         ::strict_encoding_derive::StrictEncode,
-        ::strict_encoding_derive::StrictDecode
+        ::strict_encoding_derive::StrictDecode,
+        ::strict_encoding_derive::StrictSerialize,
+        ::strict_encoding_derive::StrictDeserialize
     )]
-    #[strict_type(crate = custom_se, tags = custom)]
+    #[strict_type(crate = custom_se, tags = custom, max_len = self::HYGIENIC_MAX)]
     pub enum HygienicUnion {
         #[strict_type(tag = 0x01)]
         Unit,
@@ -466,11 +541,89 @@ fn no_implicit_prelude_and_custom_crate_path_roundtrip() -> common::Result {
         skipped: 0,
     };
     test_encoding_roundtrip::<_, 8>(&s, [0x55])?;
+    let s_bytes = s.to_strict_serialized().unwrap();
+    assert_eq!(HygienicStruct::from_strict_serialized(s_bytes).unwrap(), s);
+
     test_encoding_roundtrip::<_, 8>(&HygienicPrim::Second, [2])?;
+    let p_bytes = HygienicPrim::Second.to_strict_serialized().unwrap();
+    assert_eq!(HygienicPrim::from_strict_serialized(p_bytes).unwrap(), HygienicPrim::Second);
+
     test_encoding_roundtrip::<_, 8>(&HygienicUnion::Tuple(9, 0), [0x02, 9])?;
     test_encoding_roundtrip::<_, 8>(&HygienicUnion::Struct { x: 0x0102, y: 0 }, [
         0x03, 0x02, 0x01,
     ])?;
+    let u_val = HygienicUnion::Struct { x: 0x0102, y: 0 };
+    let u_bytes = u_val.to_strict_serialized().unwrap();
+    assert_eq!(HygienicUnion::from_strict_serialized(u_bytes).unwrap(), u_val);
 
     Ok(())
+}
+
+#[test]
+fn trait_level_max_len_enforcement_and_generic_roundtrip() {
+    #[derive(
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        StrictEncode,
+        StrictDecode,
+        StrictSerialize,
+        StrictDeserialize
+    )]
+    #[strict_encoding(max_len = 4)]
+    struct CappedBlob(Confined<Vec<u8>, 0, 16>);
+
+    #[derive(
+        Clone,
+        PartialEq,
+        Eq,
+        Debug,
+        StrictEncode,
+        StrictDecode,
+        StrictSerialize,
+        StrictDeserialize
+    )]
+    #[strict_type(max_len = N)]
+    struct FixedChunk<const N: usize>([u8; N]);
+
+    fn roundtrip_generic<T: StrictDeserialize + PartialEq + std::fmt::Debug>(
+        val: &T,
+    ) -> SerializedBytes<T> {
+        let raw = val.to_strict_serialized().unwrap();
+        assert_eq!(val.strict_serialized_len().unwrap(), raw.len());
+        let decoded = T::from_strict_serialized(raw.clone()).unwrap();
+        assert_eq!(&decoded, val);
+        raw
+    }
+
+    const CAPPED_MAX: usize = <CappedBlob as StrictSerialize>::MaxLen::MAX_LEN;
+    assert_eq!(CAPPED_MAX, 4);
+    assert_eq!(<CappedBlob as StrictSerialize>::MaxLen::MAX, 4);
+
+    let ok_blob = CappedBlob(Confined::try_from(vec![0xAA, 0xBB, 0xCC]).unwrap());
+    let raw = roundtrip_generic(&ok_blob);
+    assert_eq!(raw.as_slice(), &[3, 0xAA, 0xBB, 0xCC]);
+
+    // 4-byte payload + 1-byte length prefix = 5 bytes > max_len (4)
+    let oversize_blob = CappedBlob(Confined::try_from(vec![1, 2, 3, 4]).unwrap());
+    assert!(matches!(
+        oversize_blob.to_strict_serialized(),
+        Err(SerializeError::Confinement(amplify::confined::Error::Oversize { max_len: 4, .. }))
+    ));
+    assert!(matches!(
+        oversize_blob.strict_serialized_len(),
+        Err(SerializeError::Confinement(amplify::confined::Error::Oversize { max_len: 4, .. }))
+    ));
+
+    let chunk = FixedChunk([9u8, 8, 7]);
+    let chunk_raw = roundtrip_generic(&chunk);
+    assert_eq!(chunk_raw.as_slice(), &[9, 8, 7]);
+
+    // Trailing byte detection through trait-level bound
+    let trailing = Confined::<Vec<u8>, 0, 4>::try_from(vec![1, 0xAA, 0xFF]).unwrap();
+    assert_eq!(
+        CappedBlob::from_strict_serialized(trailing),
+        Err(DeserializeError::DataNotEntirelyConsumed)
+    );
 }

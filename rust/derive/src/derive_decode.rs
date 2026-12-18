@@ -25,7 +25,8 @@ use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
 use syn::{Error, Path, Result};
 
 use crate::params::{
-    DataInner, NamedFieldInfo, ParsedFields, ResolvedEnum, StrictDerive, UnnamedFieldInfo,
+    BoundMode, DataInner, NamedFieldInfo, ParsedFields, ResolvedEnum, StrictDerive,
+    UnnamedFieldInfo,
 };
 
 fn derive_struct_fields(
@@ -191,6 +192,6 @@ impl StrictDerive {
             DataInner::Union | DataInner::Uninhabited => unreachable!(),
         };
 
-        Ok(self.impl_trait(quote!(StrictDecode), true, body))
+        Ok(self.impl_trait(quote!(StrictDecode), BoundMode::Decode, body))
     }
 }

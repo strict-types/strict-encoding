@@ -26,6 +26,7 @@ use std::collections::BTreeSet;
 
 use amplify_syn::{collect_all, ArgValueReq, AttrReq, ParametrizedAttr, Value, ValueClass};
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
+use syn::spanned::Spanned;
 use syn::{
     parse_quote, Attribute, Data, DeriveInput, Error, Field, Fields, GenericArgument, Generics,
     Lit, Path, PathArguments, Result, Type,
@@ -45,6 +46,7 @@ const ATTR_TAG: &str = "tag";
 const ATTR_SKIP: &str = "skip";
 const ATTR_INTO_U8: &str = "into_u8";
 const ATTR_TRY_FROM_U8: &str = "try_from_u8";
+const ATTR_MAX_LEN: &str = "max_len";
 
 fn struct_container_rules(attr_name: &'static str) -> AttrReq {
     AttrReq::new(attr_name)
@@ -52,6 +54,7 @@ fn struct_container_rules(attr_name: &'static str) -> AttrReq {
         .arg(ATTR_LIB, ArgValueReq::required(ValueClass::Any))
         .arg(ATTR_RENAME, ArgValueReq::required(ValueClass::Str))
         .arg(ATTR_DUMB, ArgValueReq::required(ValueClass::Any))
+        .arg(ATTR_MAX_LEN, ArgValueReq::required(ValueClass::Any))
 }
 
 fn enum_container_rules(attr_name: &'static str) -> AttrReq {
@@ -167,6 +170,7 @@ pub struct ContainerAttr {
     pub span: Span,
     pub strict_crate: Path,
     pub type_name: String,
+    pub max_len: Option<TokenStream2>,
 }
 
 pub struct EnumAttr {
@@ -350,11 +354,72 @@ fn rename_from_attr(attr: &ParametrizedAttr) -> Option<String> {
     }
 }
 
+fn parse_max_len_from_attr(attr: &ParametrizedAttr) -> Result<Option<(Span, TokenStream2)>> {
+    let Some(val) = attr.value(ATTR_MAX_LEN) else {
+        return Ok(None);
+    };
+    let span = val.span();
+    let tokens = match val {
+        Value::Lit(Lit::Int(lit)) => {
+            if lit.base10_digits().starts_with('-') {
+                return Err(Error::new(lit.span(), "`max_len` cannot be negative"));
+            }
+            let suffix = lit.suffix();
+            if !suffix.is_empty() && suffix != "usize" {
+                return Err(Error::new(
+                    lit.span(),
+                    format!("`max_len` integer literal `{lit}` must have type `usize`"),
+                ));
+            }
+            let parsed = lit.base10_parse::<u128>().map_err(|_| {
+                Error::new(
+                    lit.span(),
+                    format!("`max_len` value `{lit}` is not a valid non-negative integer"),
+                )
+            })?;
+            if parsed > u64::MAX as u128 {
+                return Err(Error::new(
+                    lit.span(),
+                    format!("`max_len` value `{lit}` must not exceed `u64::MAX`"),
+                ));
+            }
+            quote!(#lit)
+        }
+        Value::Lit(lit) => {
+            return Err(Error::new(
+                lit.span(),
+                "invalid `max_len` literal; expected a `usize` integer literal, constant path, or \
+                 const expression",
+            ));
+        }
+        Value::Type(ty) => {
+            if let Some(ident) = val.as_ident() {
+                quote!(#ident)
+            } else if matches!(ty, Type::Path(_)) {
+                quote!({ #ty })
+            } else {
+                return Err(val.error(
+                    "invalid `max_len` argument; expected a `usize` integer literal, constant \
+                     path, or const expression",
+                ));
+            }
+        }
+        Value::Expr(expr) => match expr {
+            syn::Expr::Unary(u) if matches!(u.op, syn::UnOp::Neg(_)) => {
+                return Err(Error::new(span, "`max_len` cannot be negative"));
+            }
+            syn::Expr::Block(_) => quote!(#expr),
+            _ => quote!({ #expr }),
+        },
+    };
+    Ok(Some((span, tokens)))
+}
+
 fn extract_container_attr(
     st: Option<&ParametrizedAttr>,
     se: Option<&ParametrizedAttr>,
     item_ident: &Ident,
-) -> ContainerAttr {
+) -> Result<ContainerAttr> {
     let span = se.or(st).map(ParametrizedAttr::span).unwrap_or_else(|| item_ident.span());
     let strict_crate = se
         .and_then(crate_from_attr)
@@ -364,11 +429,24 @@ fn extract_container_attr(
         .and_then(rename_from_attr)
         .or_else(|| st.and_then(rename_from_attr))
         .unwrap_or_else(|| item_ident.to_string());
-    ContainerAttr {
+    let st_max_len = st.map(parse_max_len_from_attr).transpose()?.flatten();
+    let se_max_len = se.map(parse_max_len_from_attr).transpose()?.flatten();
+    let max_len = match (st_max_len, se_max_len) {
+        (Some(_), Some((dup_span, _))) => {
+            return Err(Error::new(
+                dup_span,
+                "duplicate `max_len` argument across `#[strict_type]` and `#[strict_encoding]`",
+            ));
+        }
+        (None, Some((_, tokens))) | (Some((_, tokens)), None) => Some(tokens),
+        (None, None) => None,
+    };
+    Ok(ContainerAttr {
         span,
         strict_crate,
         type_name,
-    }
+        max_len,
+    })
 }
 
 fn type_mentions_param(ty: &Type, type_params: &BTreeSet<Ident>) -> bool {
@@ -531,6 +609,14 @@ fn collect_parsed_fields_bounds(
     }
 }
 
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum BoundMode {
+    Encode,
+    Decode,
+    Serialize,
+    Deserialize,
+}
+
 pub struct StrictDerive {
     pub name: Ident,
     pub generics: Generics,
@@ -539,14 +625,9 @@ pub struct StrictDerive {
 }
 
 impl StrictDerive {
-    pub fn impl_trait(
-        &self,
-        trait_name: TokenStream2,
-        is_decode: bool,
-        body: TokenStream2,
-    ) -> TokenStream2 {
+    pub fn prepare_generics(&self, mode: BoundMode) -> Generics {
         let trait_crate = &self.conf.strict_crate;
-        let ident_name = &self.name;
+        let is_decode = matches!(mode, BoundMode::Decode | BoundMode::Deserialize);
         let mut generics = self.generics.clone();
         let type_params: BTreeSet<Ident> =
             generics.type_params().map(|tp| tp.ident.clone()).collect();
@@ -585,14 +666,19 @@ impl StrictDerive {
                 || !default_params.is_empty()
                 || !default_assoc.is_empty()
             {
+                let codec_bound = match mode {
+                    BoundMode::Encode | BoundMode::Serialize => quote!(#trait_crate::StrictEncode),
+                    BoundMode::Decode => quote!(#trait_crate::StrictDecode),
+                    BoundMode::Deserialize => {
+                        quote!(#trait_crate::StrictEncode + #trait_crate::StrictDecode)
+                    }
+                };
                 let where_clause = generics.make_where_clause();
                 for param in codec_params {
-                    where_clause.predicates.push(parse_quote!(#param: #trait_crate::#trait_name));
+                    where_clause.predicates.push(parse_quote!(#param: #codec_bound));
                 }
                 for assoc_ty in codec_assoc {
-                    where_clause
-                        .predicates
-                        .push(parse_quote!(#assoc_ty: #trait_crate::#trait_name));
+                    where_clause.predicates.push(parse_quote!(#assoc_ty: #codec_bound));
                 }
                 for param in default_params {
                     where_clause.predicates.push(parse_quote!(#param: ::core::default::Default));
@@ -602,6 +688,18 @@ impl StrictDerive {
                 }
             }
         }
+        generics
+    }
+
+    pub fn impl_trait(
+        &self,
+        trait_name: TokenStream2,
+        mode: BoundMode,
+        body: TokenStream2,
+    ) -> TokenStream2 {
+        let trait_crate = &self.conf.strict_crate;
+        let ident_name = &self.name;
+        let generics = self.prepare_generics(mode);
         let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
         quote! {
             #[automatically_derived]
@@ -774,7 +872,7 @@ impl TryFrom<DeriveInput> for StrictDerive {
         match data {
             Data::Struct(data) => {
                 let (st, se) = merge_struct_attrs(&attrs)?;
-                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident);
+                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident)?;
                 let fields = parse_fields(data.fields)?;
                 Ok(Self {
                     name: ident,
@@ -785,7 +883,7 @@ impl TryFrom<DeriveInput> for StrictDerive {
             }
             Data::Enum(data) if data.variants.is_empty() => {
                 let (st, se) = merge_enum_attrs(&attrs)?;
-                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident);
+                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident)?;
                 Ok(Self {
                     name: ident,
                     generics,
@@ -800,7 +898,7 @@ impl TryFrom<DeriveInput> for StrictDerive {
                     EnumKind::Associated
                 };
                 let (st, se) = merge_enum_attrs(&attrs)?;
-                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident);
+                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident)?;
                 let st_tags = st.as_ref().map(parse_tags_from_attr).transpose()?.flatten();
                 let se_tags = se.as_ref().map(parse_tags_from_attr).transpose()?.flatten();
                 let tags = match (st_tags, se_tags) {
@@ -837,7 +935,7 @@ impl TryFrom<DeriveInput> for StrictDerive {
             }
             Data::Union(_) => {
                 let (st, se) = merge_struct_attrs(&attrs)?;
-                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident);
+                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident)?;
                 Ok(Self {
                     name: ident,
                     generics,

@@ -42,11 +42,13 @@
 //! This library exports the following derivation macros:
 //! - `#[derive(`[`StrictEncode`]`)]`
 //! - `#[derive(`[`StrictDecode`]`)]`
+//! - `#[derive(`[`StrictSerialize`]`)]`
+//! - `#[derive(`[`StrictDeserialize`]`)]`
 //!
 //! # Attributes
 //!
 //! Behavior of the derivation macros can be customized with `#[strict_type(...)]` (shared with
-//! `strict_types` derive macros so a single attribute works across all four traits) or
+//! `strict_types` derive macros so a single attribute works across all traits) or
 //! `#[strict_encoding(...)]`:
 //! - **Container level**:
 //!   - `crate` / `crate = ...`: specifies the path to the `strict_encoding` crate.
@@ -54,7 +56,11 @@
 //!     (falling back to `strict_encoding` when omitted). When co-deriving `StrictType`/`StrictDumb`
 //!     with a custom `#[strict_type(crate = my_strict_types)]` that does not re-export
 //!     `strict_encoding` root traits, add `#[strict_encoding(crate = strict_encoding)]`.
-//!   - `tags = repr | order | custom`: required on enums (rejected on structs).
+//!   - `max_len = ...`: required when deriving [`StrictSerialize`] or [`StrictDeserialize`]; sets
+//!     `type MaxLen = MaxLen<...>` (accepts a `usize` integer literal, constant path, or `const`
+//!     expression) and verifies serialization/deserialization bound agreement at compile time.
+//!   - `tags = repr | order | custom`: required on enums when deriving [`StrictEncode`] or
+//!     [`StrictDecode`] (rejected on structs).
 //!   - `rename = "..."`: overrides the deterministic type name reported in
 //!     `DecodeError::EnumTagNotKnown` and `DecodeError::UnionTagNotKnown`
 //!     (`#[strict_encoding(rename = "...")]` takes precedence over `#[strict_type(rename =
@@ -78,6 +84,8 @@ extern crate syn;
 pub(crate) mod params;
 mod derive_encode;
 mod derive_decode;
+mod derive_serialize;
+mod derive_deserialize;
 
 use proc_macro::TokenStream;
 use syn::DeriveInput;
@@ -167,6 +175,79 @@ pub fn derive_strict_decode(input: TokenStream) -> TokenStream {
     let derive_input = parse_macro_input!(input as DeriveInput);
     StrictDerive::try_from(derive_input)
         .and_then(|engine| engine.derive_decode())
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Derives `StrictSerialize` implementation for the type using the container `max_len` parameter.
+///
+/// ```
+/// use strict_encoding::{StrictDecode, StrictDeserialize, StrictEncode, StrictSerialize};
+///
+/// #[derive(
+///     Clone,
+///     PartialEq,
+///     Eq,
+///     Debug,
+///     StrictEncode,
+///     StrictDecode,
+///     StrictSerialize,
+///     StrictDeserialize
+/// )]
+/// #[strict_type(max_len = 64)]
+/// struct Frame(u16, [u8; 4]);
+///
+/// let frame = Frame(0x0102, [1, 2, 3, 4]);
+/// let bytes = frame.to_strict_serialized().unwrap();
+/// assert_eq!(Frame::from_strict_serialized(bytes).unwrap(), frame);
+/// ```
+///
+/// Omitting `max_len` is rejected at compile time:
+///
+/// ```compile_fail
+/// use strict_encoding::{StrictEncode, StrictSerialize};
+///
+/// #[derive(StrictEncode, StrictSerialize)]
+/// struct MissingMaxLen(u8);
+/// ```
+#[proc_macro_derive(StrictSerialize, attributes(strict_type, strict_encoding))]
+pub fn derive_strict_serialize(input: TokenStream) -> TokenStream {
+    let derive_input = parse_macro_input!(input as DeriveInput);
+    StrictDerive::try_from(derive_input)
+        .and_then(|engine| engine.derive_serialize())
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Derives `StrictDeserialize` implementation for the type, enforcing that `max_len` matches
+/// `<Self as StrictSerialize>::MaxLen` at compile time.
+///
+/// Omitting `max_len` or mismatching a manual `StrictSerialize` implementation is rejected at
+/// compile time:
+///
+/// ```compile_fail
+/// use strict_encoding::{StrictDecode, StrictDeserialize, StrictEncode, StrictSerialize};
+///
+/// #[derive(StrictEncode, StrictDecode, StrictDeserialize)]
+/// struct MissingMaxLen(u8);
+/// ```
+///
+/// ```compile_fail
+/// use strict_encoding::{MaxLen, StrictDecode, StrictDeserialize, StrictEncode, StrictSerialize};
+///
+/// #[derive(StrictEncode, StrictDecode, StrictDeserialize)]
+/// #[strict_type(max_len = 32)]
+/// struct MismatchedMaxLen(u8);
+///
+/// impl StrictSerialize for MismatchedMaxLen {
+///     type MaxLen = MaxLen<16>;
+/// }
+/// ```
+#[proc_macro_derive(StrictDeserialize, attributes(strict_type, strict_encoding))]
+pub fn derive_strict_deserialize(input: TokenStream) -> TokenStream {
+    let derive_input = parse_macro_input!(input as DeriveInput);
+    StrictDerive::try_from(derive_input)
+        .and_then(|engine| engine.derive_deserialize())
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -610,5 +691,168 @@ mod tests {
             .unwrap()
             .to_string()
             .contains("expected a path"));
+    }
+
+    #[test]
+    fn serialize_and_deserialize_max_len_validation_and_formatting() {
+        let missing_max_len: DeriveInput = parse_quote! {
+            struct NoMaxLen(u8);
+        };
+        let engine = StrictDerive::try_from(missing_max_len).unwrap();
+        assert!(engine.derive_serialize().unwrap_err().to_string().contains("`max_len`"));
+        assert!(engine.derive_deserialize().unwrap_err().to_string().contains("`max_len`"));
+
+        let unit_struct: DeriveInput = parse_quote! {
+            #[strict_type(max_len = 8)]
+            struct UnitMaxLen;
+        };
+        let engine = StrictDerive::try_from(unit_struct).unwrap();
+        assert!(engine.derive_serialize().unwrap_err().to_string().contains("unit types"));
+        assert!(engine.derive_deserialize().unwrap_err().to_string().contains("unit types"));
+
+        let c_union: DeriveInput = parse_quote! {
+            #[strict_type(max_len = 8)]
+            union UnionMaxLen {
+                a: u8,
+                b: u16,
+            }
+        };
+        let engine = StrictDerive::try_from(c_union).unwrap();
+        assert!(engine.derive_serialize().unwrap_err().to_string().contains("unions"));
+        assert!(engine.derive_deserialize().unwrap_err().to_string().contains("unions"));
+
+        let empty_enum: DeriveInput = parse_quote! {
+            #[strict_type(tags = repr, max_len = 8)]
+            enum EmptyEnumMaxLen {}
+        };
+        let engine = StrictDerive::try_from(empty_enum).unwrap();
+        assert!(engine.derive_serialize().unwrap_err().to_string().contains("uninhabited enums"));
+        assert!(engine.derive_deserialize().unwrap_err().to_string().contains("uninhabited enums"));
+
+        let dup_max_len: DeriveInput = parse_quote! {
+            #[strict_type(max_len = 16)]
+            #[strict_encoding(max_len = 32)]
+            struct DupMaxLen(u8);
+        };
+        assert!(StrictDerive::try_from(dup_max_len)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("duplicate `max_len`"));
+
+        let bad_str_max_len: DeriveInput = parse_quote! {
+            #[strict_type(max_len = "16")]
+            struct StrMaxLen(u8);
+        };
+        assert!(StrictDerive::try_from(bad_str_max_len)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("invalid `max_len`"));
+
+        let neg_max_len: DeriveInput = parse_quote! {
+            #[strict_type(max_len = -1)]
+            struct NegMaxLen(u8);
+        };
+        assert!(StrictDerive::try_from(neg_max_len)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("cannot be negative"));
+
+        let neg_expr_max_len: DeriveInput = parse_quote! {
+            #[strict_type(max_len = -BOUND)]
+            struct NegExprMaxLen(u8);
+        };
+        assert!(StrictDerive::try_from(neg_expr_max_len)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("cannot be negative"));
+
+        let bad_suffix_max_len: DeriveInput = parse_quote! {
+            #[strict_type(max_len = 16u8)]
+            struct BadSuffixMaxLen(u8);
+        };
+        assert!(StrictDerive::try_from(bad_suffix_max_len)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("must have type `usize`"));
+
+        let overflow_max_len: DeriveInput = parse_quote! {
+            #[strict_type(max_len = 0x1_0000_0000_0000_0000)]
+            struct OverflowMaxLen(u8);
+        };
+        assert!(StrictDerive::try_from(overflow_max_len)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("u64::MAX"));
+
+        let field_max_len: DeriveInput = parse_quote! {
+            struct FieldMaxLen(#[strict_type(max_len = 8)] u8);
+        };
+        assert!(StrictDerive::try_from(field_max_len).is_err());
+
+        // Unbraced literal and single-ident constant (avoids `unused_braces`)
+        let lit_max_len: DeriveInput = parse_quote! {
+            #[strict_type(max_len = 256)]
+            struct LitMaxLen(u8);
+        };
+        let engine = StrictDerive::try_from(lit_max_len).unwrap();
+        assert!(engine.derive_serialize().unwrap().to_string().contains("MaxLen < 256 >"));
+
+        let ident_max_len: DeriveInput = parse_quote! {
+            #[strict_encoding(max_len = U24MAX)]
+            struct IdentMaxLen(u8);
+        };
+        let engine = StrictDerive::try_from(ident_max_len).unwrap();
+        assert!(engine.derive_serialize().unwrap().to_string().contains("MaxLen < U24MAX >"));
+
+        // Braced multi-segment path and const expression, single-braced block expression
+        let path_max_len: DeriveInput = parse_quote! {
+            #[strict_type(max_len = amplify::confined::U24MAX)]
+            struct PathMaxLen(u8);
+        };
+        let engine = StrictDerive::try_from(path_max_len).unwrap();
+        assert!(engine
+            .derive_serialize()
+            .unwrap()
+            .to_string()
+            .contains("MaxLen < { amplify :: confined :: U24MAX } >"));
+
+        let expr_max_len: DeriveInput = parse_quote! {
+            #[strict_type(max_len = 64 * 1024)]
+            struct ExprMaxLen(u8);
+        };
+        let engine = StrictDerive::try_from(expr_max_len).unwrap();
+        assert!(engine
+            .derive_serialize()
+            .unwrap()
+            .to_string()
+            .contains("MaxLen < { 64 * 1024 } >"));
+
+        let block_max_len: DeriveInput = parse_quote! {
+            #[strict_type(max_len = { 64 * 1024 })]
+            struct BlockMaxLen(u8);
+        };
+        let engine = StrictDerive::try_from(block_max_len).unwrap();
+        let ser_ts = engine.derive_serialize().unwrap().to_string();
+        assert!(ser_ts.contains("MaxLen < { 64 * 1024 } >"));
+        assert!(!ser_ts.contains("{ {"));
+
+        // Generic bounds inference for StrictSerialize and StrictDeserialize
+        let generic_skip: DeriveInput = parse_quote! {
+            #[strict_encoding(crate = custom_se, max_len = 128)]
+            struct GenericPacket<A, B>(A, #[strict_type(skip)] B);
+        };
+        let engine = StrictDerive::try_from(generic_skip).unwrap();
+        let ser_ts = engine.derive_serialize().unwrap().to_string();
+        let deser_ts = engine.derive_deserialize().unwrap().to_string();
+        assert!(ser_ts.contains("A : custom_se :: StrictEncode"));
+        assert!(!ser_ts.contains("B :"));
+        assert!(deser_ts.contains("A : custom_se :: StrictEncode + custom_se :: StrictDecode"));
+        assert!(deser_ts.contains("B : :: core :: default :: Default"));
     }
 }
