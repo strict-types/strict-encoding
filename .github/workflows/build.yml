@@ -37,7 +37,7 @@ jobs:
           targets: thumbv7em-none-eabi
       - run: cargo check -p strict_encoding --target thumbv7em-none-eabi --no-default-features
       - run: cargo check -p strict_encoding --target thumbv7em-none-eabi
-      - run: cargo check -p strict_encoding --target thumbv7em-none-eabi --features serde
+      - run: cargo check -p strict_encoding --target thumbv7em-none-eabi --no-default-features --features derive
   features:
     runs-on: ubuntu-latest
     strategy:
@@ -46,7 +46,7 @@ jobs:
         feature:
           - std
           - derive
-          - serde
+          - all
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

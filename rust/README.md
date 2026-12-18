@@ -32,19 +32,35 @@ Add `strict_encoding` to the `[dependencies]` section of your `Cargo.toml`:
 strict_encoding = "3.0"
 ```
 
-The library defines core traits [`StrictType`], [`StrictDumb`], [`StrictEncode`], and
-[`StrictDecode`] (plus convenience traits [`StrictSerialize`] and [`StrictDeserialize`] for
-bounded byte-vector, stream, and file serialization), along with derivation macros re-exported
-from [`strict_encoding_derive`].
+The library defines the core binary serialization traits `StrictEncode` and `StrictDecode`, raw
+confined I/O traits `WriteRaw` and `ReadRaw` (implemented by `StrictWriter` and `StrictReader`),
+convenience traits `StrictSerialize` and `StrictDeserialize` (for bounded byte-vector, stream, and
+file serialization), and re-exports the `StrictEncode` and `StrictDecode` derivation macros from
+[`strict_encoding_derive`].
+
+### v3.0 Architectural Boundary
+
+Starting in v3.0, `strict_encoding` is scoped strictly to deterministic confined binary
+serialization with zero type-system AST or `serde` dependencies:
+
+- **`strict_encoding`**: `StrictEncode`, `StrictDecode`, `StrictSerialize`, `StrictDeserialize`,
+  `StrictWriter`, `StrictReader`, `WriteRaw`, `ReadRaw`, and `#[derive(StrictEncode, StrictDecode)]`.
+- **[`strict_types`]**: `StrictType`, `StrictDumb`, `#[derive(StrictDumb, StrictType)]`, type
+  metadata (`Ident`, `TypeName`, `FieldName`, `VariantName`, `LibName`, `Primitive`, `Sizing`,
+  `Variant`), `Std` / `StrictTypes` STL schema introspection, semantic commitments, and `serde`
+  implementations.
+
+Both derive crates share the `#[strict_type(...)]` attribute syntax, so downstream types deriving
+`#[derive(StrictDumb, StrictType, StrictEncode, StrictDecode)]` need no duplicate attributes, while
+binary-only crates can derive `#[derive(StrictEncode, StrictDecode)]` without specifying `lib = ...`.
 
 ### Feature flags
 
-- `derive` *(enabled by default)*: re-exports `StrictDumb`, `StrictType`, `StrictEncode`, and
-  `StrictDecode` derive macros.
-- `std`: enables standard library `Read` / `Write` stream and file serialization helpers.
-- `serde`: implements `serde::Serialize` and `serde::Deserialize` for strict metadata and
-  restricted string types.
-- `all`: enables `std`, `derive`, and `serde`.
+- `derive` *(enabled by default)*: re-exports `StrictEncode` and `StrictDecode` derive macros from
+  [`strict_encoding_derive`].
+- `std`: enables standard library `std::io::Read` / `std::io::Write` stream, `Stdout` / `Stderr`,
+  and file serialization helpers.
+- `all`: enables `std` and `derive`.
 
 ## Contributing
 
@@ -56,3 +72,4 @@ The libraries are distributed on the terms of the Apache 2.0 open-source license
 See [LICENSE](../LICENSE) for details.
 
 [`strict_encoding_derive`]: https://crates.io/crates/strict_encoding_derive
+[`strict_types`]: https://crates.io/crates/strict_types

@@ -23,16 +23,14 @@
 
 use std::cell::OnceCell;
 
-use amplify_syn::{collect_all, ArgValueReq, AttrReq, Value, ValueClass};
-use heck::ToLowerCamelCase;
+use amplify_syn::{collect_all, ArgValueReq, AttrReq, ParametrizedAttr, Value, ValueClass};
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
-use syn::ext::IdentExt;
 use syn::{
-    parse_quote, Attribute, Data, DeriveInput, Error, Field, Fields, Generics, Lit, LitInt, LitStr,
-    Path, Result, Type,
+    parse_quote, Attribute, Data, DeriveInput, Error, Field, Fields, Generics, Lit, Path, Result,
 };
 
-const ATTR: &str = "strict_type";
+const ATTR_TYPE: &str = "strict_type";
+const ATTR_ENCODING: &str = "strict_encoding";
 const ATTR_CRATE: &str = "crate";
 const ATTR_LIB: &str = "lib";
 const ATTR_RENAME: &str = "rename";
@@ -46,76 +44,108 @@ const ATTR_SKIP: &str = "skip";
 const ATTR_INTO_U8: &str = "into_u8";
 const ATTR_TRY_FROM_U8: &str = "try_from_u8";
 
-fn base_container_rules() -> AttrReq {
-    AttrReq::new(ATTR)
+fn struct_container_rules(attr_name: &'static str) -> AttrReq {
+    AttrReq::new(attr_name)
         .arg(ATTR_CRATE, ArgValueReq::required(ValueClass::Path))
-        .mandatory(ATTR_LIB, ArgValueReq::required(ValueClass::Any))
+        .arg(ATTR_LIB, ArgValueReq::required(ValueClass::Any))
         .arg(ATTR_RENAME, ArgValueReq::required(ValueClass::Str))
         .arg(ATTR_DUMB, ArgValueReq::required(ValueClass::Any))
         .arg(ATTR_TAGS, ArgValueReq::required(ValueClass::Ident))
 }
 
+fn enum_container_rules(attr_name: &'static str) -> AttrReq {
+    struct_container_rules(attr_name)
+        .arg(ATTR_TRY_FROM_U8, ArgValueReq::Prohibited)
+        .arg(ATTR_INTO_U8, ArgValueReq::Prohibited)
+}
+
+fn named_field_rules(attr_name: &'static str) -> AttrReq {
+    AttrReq::new(attr_name)
+        .arg(ATTR_DUMB, ArgValueReq::required(ValueClass::Any))
+        .arg(ATTR_RENAME, ArgValueReq::required(ValueClass::Str))
+        .arg(ATTR_SKIP, ArgValueReq::Prohibited)
+}
+
+fn unnamed_field_rules(attr_name: &'static str) -> AttrReq {
+    AttrReq::new(attr_name)
+        .arg(ATTR_DUMB, ArgValueReq::required(ValueClass::Any))
+        .arg(ATTR_SKIP, ArgValueReq::Prohibited)
+}
+
+fn variant_rules(attr_name: &'static str) -> AttrReq {
+    AttrReq::new(attr_name)
+        .arg(ATTR_RENAME, ArgValueReq::required(ValueClass::Str))
+        .arg(ATTR_TAG, ArgValueReq::required(ValueClass::Int))
+        .arg(ATTR_DUMB, ArgValueReq::Prohibited)
+}
+
+struct RulePair {
+    strict_type: OnceCell<AttrReq>,
+    strict_encoding: OnceCell<AttrReq>,
+}
+
+impl RulePair {
+    const fn new() -> Self {
+        Self {
+            strict_type: OnceCell::new(),
+            strict_encoding: OnceCell::new(),
+        }
+    }
+
+    fn merge(
+        &self,
+        attrs: &[Attribute],
+        init: fn(&'static str) -> AttrReq,
+    ) -> Result<(Option<ParametrizedAttr>, Option<ParametrizedAttr>)> {
+        let st = if attrs.iter().any(|attr| attr.path().is_ident(ATTR_TYPE)) {
+            Some(self.strict_type.get_or_init(|| init(ATTR_TYPE)).merged(attrs)?)
+        } else {
+            None
+        };
+        let se = if attrs.iter().any(|attr| attr.path().is_ident(ATTR_ENCODING)) {
+            Some(self.strict_encoding.get_or_init(|| init(ATTR_ENCODING)).merged(attrs)?)
+        } else {
+            None
+        };
+        Ok((st, se))
+    }
+}
+
 thread_local! {
-    static STRUCT_RULES: OnceCell<AttrReq> = const { OnceCell::new() };
-    static PRIM_ENUM_RULES: OnceCell<AttrReq> = const { OnceCell::new() };
-    static ASSOC_ENUM_RULES: OnceCell<AttrReq> = const { OnceCell::new() };
-    static NAMED_FIELD_RULES: OnceCell<AttrReq> = const { OnceCell::new() };
-    static UNNAMED_FIELD_RULES: OnceCell<AttrReq> = const { OnceCell::new() };
-    static VARIANT_RULES: OnceCell<AttrReq> = const { OnceCell::new() };
+    static STRUCT_RULES: RulePair = const { RulePair::new() };
+    static ENUM_RULES: RulePair = const { RulePair::new() };
+    static NAMED_FIELD_RULES: RulePair = const { RulePair::new() };
+    static UNNAMED_FIELD_RULES: RulePair = const { RulePair::new() };
+    static VARIANT_RULES: RulePair = const { RulePair::new() };
 }
 
-fn merge_struct_attrs(attrs: &[Attribute]) -> Result<amplify_syn::ParametrizedAttr> {
-    STRUCT_RULES.with(|cell| cell.get_or_init(base_container_rules).merged(attrs))
+fn merge_struct_attrs(
+    attrs: &[Attribute],
+) -> Result<(Option<ParametrizedAttr>, Option<ParametrizedAttr>)> {
+    STRUCT_RULES.with(|pair| pair.merge(attrs, struct_container_rules))
 }
 
-fn merge_enum_attrs(primitive: bool, attrs: &[Attribute]) -> Result<amplify_syn::ParametrizedAttr> {
-    if primitive {
-        PRIM_ENUM_RULES.with(|cell| {
-            cell.get_or_init(|| {
-                base_container_rules()
-                    .arg(ATTR_TRY_FROM_U8, ArgValueReq::Prohibited)
-                    .arg(ATTR_INTO_U8, ArgValueReq::Prohibited)
-            })
-            .merged(attrs)
-        })
-    } else {
-        ASSOC_ENUM_RULES.with(|cell| cell.get_or_init(base_container_rules).merged(attrs))
-    }
+fn merge_enum_attrs(
+    attrs: &[Attribute],
+) -> Result<(Option<ParametrizedAttr>, Option<ParametrizedAttr>)> {
+    ENUM_RULES.with(|pair| pair.merge(attrs, enum_container_rules))
 }
 
-fn merge_field_attrs(named: bool, attrs: &[Attribute]) -> Result<amplify_syn::ParametrizedAttr> {
+fn merge_field_attrs(
+    named: bool,
+    attrs: &[Attribute],
+) -> Result<(Option<ParametrizedAttr>, Option<ParametrizedAttr>)> {
     if named {
-        NAMED_FIELD_RULES.with(|cell| {
-            cell.get_or_init(|| {
-                AttrReq::new(ATTR)
-                    .arg(ATTR_DUMB, ArgValueReq::required(ValueClass::Any))
-                    .arg(ATTR_RENAME, ArgValueReq::required(ValueClass::Str))
-                    .arg(ATTR_SKIP, ArgValueReq::Prohibited)
-            })
-            .merged(attrs)
-        })
+        NAMED_FIELD_RULES.with(|pair| pair.merge(attrs, named_field_rules))
     } else {
-        UNNAMED_FIELD_RULES.with(|cell| {
-            cell.get_or_init(|| {
-                AttrReq::new(ATTR)
-                    .arg(ATTR_DUMB, ArgValueReq::required(ValueClass::Any))
-                    .arg(ATTR_SKIP, ArgValueReq::Prohibited)
-            })
-            .merged(attrs)
-        })
+        UNNAMED_FIELD_RULES.with(|pair| pair.merge(attrs, unnamed_field_rules))
     }
 }
 
-fn merge_variant_attrs(attrs: &[Attribute]) -> Result<amplify_syn::ParametrizedAttr> {
-    VARIANT_RULES.with(|cell| {
-        cell.get_or_init(|| {
-            AttrReq::new(ATTR)
-                .arg(ATTR_RENAME, ArgValueReq::required(ValueClass::Str))
-                .arg(ATTR_TAG, ArgValueReq::required(ValueClass::Int))
-                .arg(ATTR_DUMB, ArgValueReq::Prohibited)
-        })
-        .merged(attrs)
-    })
+fn merge_variant_attrs(
+    attrs: &[Attribute],
+) -> Result<(Option<ParametrizedAttr>, Option<ParametrizedAttr>)> {
+    VARIANT_RULES.with(|pair| pair.merge(attrs, variant_rules))
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -134,39 +164,28 @@ pub enum VariantTags {
 pub struct ContainerAttr {
     pub span: Span,
     pub strict_crate: Path,
-    pub lib: Value,
-    pub rename: Option<LitStr>,
-    pub dumb: Option<Value>,
 }
 
 pub struct EnumAttr {
     pub tags: Option<VariantTags>,
-    pub try_from_u8: bool,
-    pub into_u8: bool,
 }
 
 #[derive(Default)]
 pub struct FieldAttr {
-    pub dumb: Option<Value>,
-    pub rename: Option<LitStr>,
     pub skip: bool,
 }
 
 #[derive(Default)]
 pub struct VariantAttr {
-    pub dumb: bool,
-    pub rename: Option<LitStr>,
-    pub tag: Option<LitInt>,
+    pub tag: Option<(Span, u8)>,
 }
 
 pub struct NamedFieldInfo {
     pub name: Ident,
-    pub ty: Type,
     pub attr: FieldAttr,
 }
 
 pub struct UnnamedFieldInfo {
-    pub ty: Type,
     pub attr: FieldAttr,
 }
 
@@ -212,55 +231,73 @@ pub enum DataInner {
     Uninhabited,
 }
 
+pub enum ResolvedEnum<'a> {
+    Primitive {
+        variants: &'a [ParsedVariant],
+        const_check: TokenStream2,
+    },
+    Associated {
+        variants: Vec<(&'a ParsedVariant, u8)>,
+        const_check: TokenStream2,
+    },
+}
+
+fn parse_u8_tag_from_attr(attr: &ParametrizedAttr) -> Result<Option<(Span, u8)>> {
+    match attr.value(ATTR_TAG) {
+        Some(Value::Lit(Lit::Int(lit))) => {
+            let val = lit.base10_parse::<u8>().map_err(|_| {
+                Error::new(
+                    lit.span(),
+                    format!("variant `tag` value `{lit}` must fit in `u8` (0..=255)"),
+                )
+            })?;
+            Ok(Some((lit.span(), val)))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_tags_from_attr(attr: &ParametrizedAttr) -> Result<Option<VariantTags>> {
+    let Some(val) = attr.value(ATTR_TAGS) else {
+        return Ok(None);
+    };
+    match val.as_ident() {
+        Some(id) if id == ATTR_TAGS_REPR => Ok(Some(VariantTags::Repr)),
+        Some(id) if id == ATTR_TAGS_ORDER => Ok(Some(VariantTags::Order)),
+        Some(id) if id == ATTR_TAGS_CUSTOM => Ok(Some(VariantTags::Custom)),
+        _ => Err(val.error(format!(
+            "invalid enum strict encoding value for `tags` attribute `{}`; only `repr`, `order` \
+             or `custom` are allowed",
+            quote!(#val)
+        ))),
+    }
+}
+
 impl FieldAttr {
     pub fn read(attrs: &[Attribute], named: bool) -> Result<Self> {
-        if !attrs.iter().any(|attr| attr.path().is_ident(ATTR)) {
-            return Ok(Self::default());
-        }
-        let attr = merge_field_attrs(named, attrs)?;
-        Ok(FieldAttr {
-            dumb: attr.value(ATTR_DUMB).cloned(),
-            rename: named.then(|| attr.str(ATTR_RENAME).cloned()).flatten(),
-            skip: attr.has(ATTR_SKIP),
-        })
-    }
-
-    pub fn field_name(&self, name: &Ident) -> LitStr {
-        match self.rename {
-            None => LitStr::new(&name.unraw().to_string().to_lower_camel_case(), name.span()),
-            Some(ref name) => name.clone(),
-        }
+        let (st, se) = merge_field_attrs(named, attrs)?;
+        let skip = st.as_ref().is_some_and(|a| a.has(ATTR_SKIP))
+            || se.as_ref().is_some_and(|a| a.has(ATTR_SKIP));
+        Ok(FieldAttr { skip })
     }
 }
 
 impl VariantAttr {
     pub fn read(attrs: &[Attribute]) -> Result<Self> {
-        if !attrs.iter().any(|attr| attr.path().is_ident(ATTR)) {
-            return Ok(Self::default());
-        }
-        let attr = merge_variant_attrs(attrs)?;
-        let tag = match attr.value(ATTR_TAG) {
-            Some(Value::Lit(Lit::Int(lit))) => Some(lit.clone()),
-            _ => None,
-        };
-        Ok(VariantAttr {
-            dumb: attr.has(ATTR_DUMB),
-            rename: attr.str(ATTR_RENAME).cloned(),
-            tag,
-        })
-    }
-
-    pub fn variant_name(&self, name: &Ident) -> LitStr {
-        match self.rename {
-            None => {
-                let mut camel_case = name.unraw().to_string().to_lower_camel_case();
-                if camel_case.chars().next().is_some_and(|first| !first.is_alphabetic()) {
-                    camel_case.insert(0, '_');
-                }
-                LitStr::new(&camel_case, name.span())
+        let (st, se) = merge_variant_attrs(attrs)?;
+        let st_tag = st.as_ref().map(parse_u8_tag_from_attr).transpose()?.flatten();
+        let se_tag = se.as_ref().map(parse_u8_tag_from_attr).transpose()?.flatten();
+        let tag = match (st_tag, se_tag) {
+            (Some(_), Some((span, _))) => {
+                return Err(Error::new(
+                    span,
+                    "duplicate `tag` argument across `#[strict_type]` and `#[strict_encoding]`",
+                ));
             }
-            Some(ref name) => name.clone(),
-        }
+            (None, Some(tag)) | (Some(tag), None) => Some(tag),
+            (None, None) => None,
+        };
+        Ok(VariantAttr { tag })
     }
 }
 
@@ -270,12 +307,14 @@ fn parse_fields(fields: Fields) -> Result<ParsedFields> {
         Fields::Named(named) => {
             let items = collect_all(named.named.into_iter().map(
                 |Field {
-                     attrs, ident, ty, ..
+                     attrs,
+                     ident,
+                     ty: _ty,
+                     ..
                  }| {
                     let attr = FieldAttr::read(&attrs, true)?;
                     Ok(NamedFieldInfo {
                         name: ident.expect("named field always has an ident"),
-                        ty,
                         attr,
                     })
                 },
@@ -283,39 +322,30 @@ fn parse_fields(fields: Fields) -> Result<ParsedFields> {
             Ok(ParsedFields::Named(items))
         }
         Fields::Unnamed(unnamed) => {
-            let items =
-                collect_all(unnamed.unnamed.into_iter().map(|Field { attrs, ty, .. }| {
+            let items = collect_all(unnamed.unnamed.into_iter().map(
+                |Field { attrs, ty: _ty, .. }| {
                     let attr = FieldAttr::read(&attrs, false)?;
-                    Ok(UnnamedFieldInfo { ty, attr })
-                }))?;
+                    Ok(UnnamedFieldInfo { attr })
+                },
+            ))?;
             Ok(ParsedFields::Unnamed(items))
         }
     }
 }
 
 fn extract_container_attr(
-    params: amplify_syn::ParametrizedAttr,
+    st: Option<&ParametrizedAttr>,
+    se: Option<&ParametrizedAttr>,
     item_ident: &Ident,
-) -> Result<(ContainerAttr, amplify_syn::ParametrizedAttr)> {
-    let Some(lib) = params.value(ATTR_LIB).cloned() else {
-        return Err(Error::new_spanned(
-            item_ident,
-            format!("`#[{ATTR}({ATTR_LIB} = ...)]` attribute is required"),
-        ));
-    };
-    let strict_crate = params
-        .value(ATTR_CRATE)
+) -> ContainerAttr {
+    let span = se.or(st).map(ParametrizedAttr::span).unwrap_or_else(|| item_ident.span());
+    let strict_crate = se
+        .and_then(|a| a.value(ATTR_CRATE))
+        .or_else(|| st.and_then(|a| a.value(ATTR_CRATE)))
         .and_then(Value::as_path)
         .cloned()
         .unwrap_or_else(|| parse_quote!(strict_encoding));
-    let conf = ContainerAttr {
-        span: params.span(),
-        strict_crate,
-        lib,
-        rename: params.str(ATTR_RENAME).cloned(),
-        dumb: params.value(ATTR_DUMB).cloned(),
-    };
-    Ok((conf, params))
+    ContainerAttr { span, strict_crate }
 }
 
 pub struct StrictDerive {
@@ -351,6 +381,160 @@ impl StrictDerive {
             _ => Ok(()),
         }
     }
+
+    pub fn resolve_enum<'a>(
+        &'a self,
+        kind: EnumKind,
+        attr: &EnumAttr,
+        variants: &'a [ParsedVariant],
+    ) -> Result<ResolvedEnum<'a>> {
+        if variants.len() > 256 {
+            return Err(Error::new(self.conf.span, "enum cannot have more than 256 variants"));
+        }
+        let Some(tags) = attr.tags else {
+            return Err(Error::new(
+                self.conf.span,
+                "`strict_type` requires the `tags` argument for enum types",
+            ));
+        };
+
+        let len = variants.len();
+        match kind {
+            EnumKind::Primitive => {
+                if tags != VariantTags::Repr {
+                    return Err(Error::new(
+                        self.conf.span,
+                        "primitive enum types must always use `tags = repr`",
+                    ));
+                }
+                for var in variants {
+                    if let Some((span, _)) = var.attr.tag {
+                        return Err(Error::new(
+                            span,
+                            "variant `tag` attribute is not allowed on primitive enums with `tags \
+                             = repr`; specify enum discriminant `= ...` instead",
+                        ));
+                    }
+                }
+                let var_names = variants.iter().map(|v| &v.name);
+                let const_check = if self.generics.params.is_empty() {
+                    let ident_name = &self.name;
+                    quote! {
+                        const _: () = {
+                            let raw: [u128; #len] = [ #( #ident_name::#var_names as u128 ),* ];
+                            let mut i = 0;
+                            while i < #len {
+                                ::core::assert!(
+                                    raw[i] <= u8::MAX as u128,
+                                    "enum variant discriminant exceeds u8 range (0..=255)"
+                                );
+                                let mut j = i + 1;
+                                while j < #len {
+                                    ::core::assert!(raw[i] != raw[j], "duplicate u8 variant tag in strict enum");
+                                    j += 1;
+                                }
+                                i += 1;
+                            }
+                        };
+                    }
+                } else {
+                    quote! {
+                        const {
+                            let raw: [u128; #len] = [ #( Self::#var_names as u128 ),* ];
+                            let mut i = 0;
+                            while i < #len {
+                                ::core::assert!(
+                                    raw[i] <= u8::MAX as u128,
+                                    "enum variant discriminant exceeds u8 range (0..=255)"
+                                );
+                                let mut j = i + 1;
+                                while j < #len {
+                                    ::core::assert!(raw[i] != raw[j], "duplicate u8 variant tag in strict enum");
+                                    j += 1;
+                                }
+                                i += 1;
+                            }
+                        }
+                    }
+                };
+                Ok(ResolvedEnum::Primitive {
+                    variants,
+                    const_check,
+                })
+            }
+            EnumKind::Associated => {
+                if tags == VariantTags::Repr {
+                    return Err(Error::new(
+                        self.conf.span,
+                        "associated enum types cannot use `tags = repr`; use `tags = order` or \
+                         `tags = custom`",
+                    ));
+                }
+
+                let mut resolved = Vec::with_capacity(len);
+                let mut tag_vals = Vec::with_capacity(len);
+                let mut seen: [Option<&Ident>; 256] = [None; 256];
+
+                for (index, var) in variants.iter().enumerate() {
+                    match &var.fields {
+                        ParsedFields::Named(f) if !f.is_empty() => {
+                            var.fields.validate_field_count(var.name.span(), "enum variant")?;
+                        }
+                        ParsedFields::Unnamed(f) if !f.is_empty() => {
+                            var.fields.validate_field_count(var.name.span(), "enum variant")?;
+                        }
+                        _ => {}
+                    }
+
+                    let (tag_span, tag_val) = match (tags, var.attr.tag) {
+                        (_, Some((span, val))) => (span, val),
+                        (VariantTags::Order, None) => (var.name.span(), index as u8),
+                        (VariantTags::Custom, None) => {
+                            return Err(Error::new_spanned(
+                                &var.name,
+                                format!("tag is required for variant `{}`", var.name),
+                            ));
+                        }
+                        (VariantTags::Repr, None) => unreachable!(),
+                    };
+
+                    if let Some(prev) = seen[tag_val as usize] {
+                        return Err(Error::new(
+                            tag_span,
+                            format!(
+                                "duplicate variant tag `{tag_val}` for variant `{}` (already used \
+                                 by `{prev}`)",
+                                var.name
+                            ),
+                        ));
+                    }
+                    seen[tag_val as usize] = Some(&var.name);
+                    tag_vals.push(tag_val);
+                    resolved.push((var, tag_val));
+                }
+
+                let const_check = quote! {
+                    const _: () = {
+                        let tags: [u8; #len] = [ #( #tag_vals ),* ];
+                        let mut i = 0;
+                        while i < #len {
+                            let mut j = i + 1;
+                            while j < #len {
+                                ::core::assert!(tags[i] != tags[j], "duplicate u8 variant tag in strict union");
+                                j += 1;
+                            }
+                            i += 1;
+                        }
+                    };
+                };
+
+                Ok(ResolvedEnum::Associated {
+                    variants: resolved,
+                    const_check,
+                })
+            }
+        }
+    }
 }
 
 impl TryFrom<DeriveInput> for StrictDerive {
@@ -367,7 +551,8 @@ impl TryFrom<DeriveInput> for StrictDerive {
 
         match data {
             Data::Struct(data) => {
-                let (conf, _) = extract_container_attr(merge_struct_attrs(&attrs)?, &ident)?;
+                let (st, se) = merge_struct_attrs(&attrs)?;
+                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident);
                 let fields = parse_fields(data.fields)?;
                 Ok(Self {
                     name: ident,
@@ -377,7 +562,8 @@ impl TryFrom<DeriveInput> for StrictDerive {
                 })
             }
             Data::Enum(data) if data.variants.is_empty() => {
-                let (conf, _) = extract_container_attr(merge_enum_attrs(true, &attrs)?, &ident)?;
+                let (st, se) = merge_enum_attrs(&attrs)?;
+                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident);
                 Ok(Self {
                     name: ident,
                     generics,
@@ -391,29 +577,22 @@ impl TryFrom<DeriveInput> for StrictDerive {
                 } else {
                     EnumKind::Associated
                 };
-                let primitive = kind == EnumKind::Primitive;
-                let (conf, params) =
-                    extract_container_attr(merge_enum_attrs(primitive, &attrs)?, &ident)?;
-                let tags = match params.value(ATTR_TAGS) {
-                    None => None,
-                    Some(val) => match val.as_ident() {
-                        Some(id) if id == ATTR_TAGS_REPR => Some(VariantTags::Repr),
-                        Some(id) if id == ATTR_TAGS_ORDER => Some(VariantTags::Order),
-                        Some(id) if id == ATTR_TAGS_CUSTOM => Some(VariantTags::Custom),
-                        _ => {
-                            return Err(val.error(format!(
-                                "invalid enum strict encoding value for `tags` attribute `{}`; \
-                                 only `repr`, `order` or `custom` are allowed",
-                                quote!(#val)
-                            )));
-                        }
-                    },
+                let (st, se) = merge_enum_attrs(&attrs)?;
+                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident);
+                let st_tags = st.as_ref().map(parse_tags_from_attr).transpose()?.flatten();
+                let se_tags = se.as_ref().map(parse_tags_from_attr).transpose()?.flatten();
+                let tags = match (st_tags, se_tags) {
+                    (Some(_), Some(_)) => {
+                        return Err(Error::new(
+                            conf.span,
+                            "duplicate `tags` argument across `#[strict_type]` and \
+                             `#[strict_encoding]`",
+                        ));
+                    }
+                    (None, Some(tags)) | (Some(tags), None) => Some(tags),
+                    (None, None) => None,
                 };
-                let enum_attr = EnumAttr {
-                    tags,
-                    try_from_u8: primitive && params.has(ATTR_TRY_FROM_U8),
-                    into_u8: primitive && params.has(ATTR_INTO_U8),
-                };
+                let enum_attr = EnumAttr { tags };
                 let variants = collect_all(data.variants.into_iter().map(|var| {
                     let attr = VariantAttr::read(&var.attrs)?;
                     let fields = parse_fields(var.fields)?;
@@ -435,7 +614,8 @@ impl TryFrom<DeriveInput> for StrictDerive {
                 })
             }
             Data::Union(_) => {
-                let (conf, _) = extract_container_attr(merge_struct_attrs(&attrs)?, &ident)?;
+                let (st, se) = merge_struct_attrs(&attrs)?;
+                let conf = extract_container_attr(st.as_ref(), se.as_ref(), &ident);
                 Ok(Self {
                     name: ident,
                     generics,

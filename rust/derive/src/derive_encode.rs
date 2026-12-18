@@ -24,7 +24,7 @@
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
 use syn::{Error, Index, Result};
 
-use crate::params::{DataInner, EnumKind, ParsedFields, StrictDerive};
+use crate::params::{DataInner, ParsedFields, ResolvedEnum, StrictDerive};
 
 impl StrictDerive {
     pub fn derive_encode(&self) -> Result<TokenStream2> {
@@ -42,25 +42,14 @@ impl StrictDerive {
             }
             DataInner::Struct(ref parsed @ ParsedFields::Named(ref fields)) => {
                 parsed.validate_field_count(self.conf.span, "struct")?;
-                let mut orig_name = Vec::with_capacity(fields.len());
-                let mut field_name = Vec::with_capacity(fields.len());
-                for named_field in fields {
-                    if !named_field.attr.skip {
-                        orig_name.push(&named_field.name);
-                        field_name.push(named_field.attr.field_name(&named_field.name));
-                    }
-                }
+                let encoded_fields = fields.iter().filter(|f| !f.attr.skip).map(|f| &f.name);
                 quote! {
-                    fn strict_encode<W: #crate_name::TypedWrite>(
+                    fn strict_encode<W: #crate_name::WriteRaw>(
                         &self,
                         writer: W,
                     ) -> ::core::result::Result<W, #crate_name::IoError> {
-                        use #crate_name::{TypedWrite, WriteStruct, fname};
-                        writer.write_struct::<Self>(|w| {
-                            ::core::result::Result::Ok(w
-                                #( .write_field(fname!(#field_name), &self.#orig_name)? )*
-                                .complete())
-                        })
+                        #( let writer = #crate_name::StrictEncode::strict_encode(&self.#encoded_fields, writer)?; )*
+                        ::core::result::Result::Ok(writer)
                     }
                 }
             }
@@ -72,140 +61,127 @@ impl StrictDerive {
                     .filter(|(_, field)| !field.attr.skip)
                     .map(|(index, _)| Index::from(index));
                 quote! {
-                    fn strict_encode<W: #crate_name::TypedWrite>(
+                    fn strict_encode<W: #crate_name::WriteRaw>(
                         &self,
                         writer: W,
                     ) -> ::core::result::Result<W, #crate_name::IoError> {
-                        use #crate_name::{TypedWrite, WriteTuple};
-                        writer.write_tuple::<Self>(|w| {
-                            ::core::result::Result::Ok(w
-                                #( .write_field(&self.#no)? )*
-                                .complete())
-                        })
+                        #( let writer = #crate_name::StrictEncode::strict_encode(&self.#no, writer)?; )*
+                        ::core::result::Result::Ok(writer)
                     }
                 }
             }
             DataInner::Enum {
-                kind: EnumKind::Primitive,
-                ..
-            } => quote! {
-                fn strict_encode<W: #crate_name::TypedWrite>(
-                    &self,
-                    writer: W,
-                ) -> ::core::result::Result<W, #crate_name::IoError> {
-                    use #crate_name::TypedWrite;
-                    writer.write_enum(*self)
+                kind,
+                attr,
+                variants,
+            } => match self.resolve_enum(*kind, attr, variants)? {
+                ResolvedEnum::Primitive {
+                    variants,
+                    const_check,
+                } => {
+                    let var_name = variants.iter().map(|v| &v.name);
+                    quote! {
+                        fn strict_encode<W: #crate_name::WriteRaw>(
+                            &self,
+                            writer: W,
+                        ) -> ::core::result::Result<W, #crate_name::IoError> {
+                            #const_check
+                            match self {
+                                #( Self::#var_name => <u8 as #crate_name::StrictEncode>::strict_encode(&(Self::#var_name as u8), writer), )*
+                            }
+                        }
+                    }
+                }
+                ResolvedEnum::Associated {
+                    variants,
+                    const_check,
+                } => {
+                    let mut arms = Vec::with_capacity(variants.len());
+                    for (var, tag) in variants {
+                        let var_name = &var.name;
+                        let empty_pat = match &var.fields {
+                            ParsedFields::Unit => Some(quote! { Self::#var_name }),
+                            ParsedFields::Unnamed(fields) if fields.is_empty() => {
+                                Some(quote! { Self::#var_name() })
+                            }
+                            ParsedFields::Named(fields) if fields.is_empty() => {
+                                Some(quote! { Self::#var_name {} })
+                            }
+                            _ => None,
+                        };
+                        if let Some(pat) = empty_pat {
+                            arms.push(quote! {
+                                #pat => <u8 as #crate_name::StrictEncode>::strict_encode(&#tag, writer),
+                            });
+                            continue;
+                        }
+                        match &var.fields {
+                            ParsedFields::Unit => unreachable!(),
+                            ParsedFields::Unnamed(fields) => {
+                                let mut field_pat = Vec::with_capacity(fields.len());
+                                let mut field_idx = Vec::with_capacity(fields.len());
+                                for (index, field) in fields.iter().enumerate() {
+                                    if field.attr.skip {
+                                        field_pat.push(quote! { _ });
+                                    } else {
+                                        let bind = Ident::new(
+                                            &format!("__field_{index}"),
+                                            Span::call_site(),
+                                        );
+                                        field_pat.push(quote! { #bind });
+                                        field_idx.push(bind);
+                                    }
+                                }
+                                arms.push(quote! {
+                                    Self::#var_name( #( #field_pat ),* ) => {
+                                        let writer = <u8 as #crate_name::StrictEncode>::strict_encode(&#tag, writer)?;
+                                        #( let writer = #crate_name::StrictEncode::strict_encode(#field_idx, writer)?; )*
+                                        ::core::result::Result::Ok(writer)
+                                    }
+                                });
+                            }
+                            ParsedFields::Named(fields) => {
+                                let mut field_pats = Vec::with_capacity(fields.len());
+                                let mut field_binds = Vec::with_capacity(fields.len());
+                                let mut has_skipped = false;
+                                for (index, named_field) in fields.iter().enumerate() {
+                                    if named_field.attr.skip {
+                                        has_skipped = true;
+                                    } else {
+                                        let orig_name = &named_field.name;
+                                        let bind = Ident::new(
+                                            &format!("__field_{index}"),
+                                            Span::call_site(),
+                                        );
+                                        field_pats.push(quote! { #orig_name: #bind });
+                                        field_binds.push(bind);
+                                    }
+                                }
+                                let rest = has_skipped.then(|| quote!(..));
+                                arms.push(quote! {
+                                    Self::#var_name { #( #field_pats, )* #rest } => {
+                                        let writer = <u8 as #crate_name::StrictEncode>::strict_encode(&#tag, writer)?;
+                                        #( let writer = #crate_name::StrictEncode::strict_encode(#field_binds, writer)?; )*
+                                        ::core::result::Result::Ok(writer)
+                                    }
+                                });
+                            }
+                        }
+                    }
+
+                    quote! {
+                        fn strict_encode<W: #crate_name::WriteRaw>(
+                            &self,
+                            writer: W,
+                        ) -> ::core::result::Result<W, #crate_name::IoError> {
+                            #const_check
+                            match self {
+                                #( #arms )*
+                            }
+                        }
+                    }
                 }
             },
-            DataInner::Enum {
-                kind: EnumKind::Associated,
-                variants,
-                ..
-            } => {
-                let mut define_variants = Vec::with_capacity(variants.len());
-                let mut write_variants = Vec::with_capacity(variants.len());
-                for var in variants {
-                    let var_name = &var.name;
-                    let name = var.attr.variant_name(var_name);
-                    let empty_pat = match &var.fields {
-                        ParsedFields::Unit => Some(quote! { Self::#var_name }),
-                        ParsedFields::Unnamed(fields) if fields.is_empty() => {
-                            Some(quote! { Self::#var_name() })
-                        }
-                        ParsedFields::Named(fields) if fields.is_empty() => {
-                            Some(quote! { Self::#var_name {} })
-                        }
-                        _ => None,
-                    };
-                    if let Some(pat) = empty_pat {
-                        define_variants.push(quote! {
-                            .define_unit(vname!(#name))
-                        });
-                        write_variants.push(quote! {
-                            #pat => writer.write_unit(vname!(#name))?,
-                        });
-                        continue;
-                    }
-                    var.fields.validate_field_count(var_name.span(), "enum variant")?;
-                    match &var.fields {
-                        ParsedFields::Unit => unreachable!(),
-                        ParsedFields::Unnamed(fields) => {
-                            let mut field_ty = Vec::with_capacity(fields.len());
-                            let mut field_pat = Vec::with_capacity(fields.len());
-                            let mut field_idx = Vec::with_capacity(fields.len());
-                            for (index, field) in fields.iter().enumerate() {
-                                if field.attr.skip {
-                                    field_pat.push(quote! { _ });
-                                } else {
-                                    let ty = &field.ty;
-                                    let index = Ident::new(&format!("_{index}"), Span::call_site());
-                                    field_ty.push(ty);
-                                    field_pat.push(quote! { #index });
-                                    field_idx.push(index);
-                                }
-                            }
-                            define_variants.push(quote! {
-                                .define_tuple(vname!(#name), |d| {
-                                    d #( .define_field::<#field_ty>() )* .complete()
-                                })
-                            });
-                            write_variants.push(quote! {
-                                Self::#var_name( #( #field_pat ),* ) => writer.write_tuple(vname!(#name), |w| {
-                                    ::core::result::Result::Ok(w #( .write_field(#field_idx)? )* .complete())
-                                })?,
-                            });
-                        }
-                        ParsedFields::Named(fields) => {
-                            let mut field_ty = Vec::with_capacity(fields.len());
-                            let mut field_name = Vec::with_capacity(fields.len());
-                            let mut field_rename = Vec::with_capacity(fields.len());
-                            let mut has_skipped = false;
-                            for named_field in fields {
-                                if named_field.attr.skip {
-                                    has_skipped = true;
-                                } else {
-                                    let name = &named_field.name;
-                                    let rename = named_field.attr.field_name(name);
-                                    field_ty.push(&named_field.ty);
-                                    field_name.push(name);
-                                    field_rename.push(quote! { fname!(#rename) });
-                                }
-                            }
-                            let rest = has_skipped.then(|| quote!(..));
-
-                            define_variants.push(quote! {
-                                .define_struct(vname!(#name), |d| {
-                                    d #( .define_field::<#field_ty>(#field_rename) )* .complete()
-                                })
-                            });
-                            write_variants.push(quote! {
-                                Self::#var_name { #( #field_name, )* #rest } => writer.write_struct(vname!(#name), |w| {
-                                    ::core::result::Result::Ok(w #( .write_field(#field_rename, #field_name)? )* .complete())
-                                })?,
-                            });
-                        }
-                    }
-                }
-
-                quote! {
-                    fn strict_encode<W: #crate_name::TypedWrite>(
-                        &self,
-                        writer: W,
-                    ) -> ::core::result::Result<W, #crate_name::IoError> {
-                        #[allow(unused_imports)]
-                        use #crate_name::{TypedWrite, DefineUnion, WriteUnion, DefineTuple, DefineStruct, WriteTuple, WriteStruct, fname, vname};
-                        writer.write_union::<Self>(|definer| {
-                            let writer = definer
-                                #( #define_variants )*
-                                .complete();
-
-                            ::core::result::Result::Ok(match self {
-                                #( #write_variants )*
-                            }.complete())
-                        })
-                    }
-                }
-            }
             DataInner::Union | DataInner::Uninhabited => unreachable!(),
         };
 

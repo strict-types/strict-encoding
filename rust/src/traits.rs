@@ -21,33 +21,21 @@
 // or implied. See the License for the specific language governing permissions and limitations under
 // the License.
 
-//! Core strict encoding and decoding traits.
-//!
-//! [`TypedWrite`] and [`TypedRead`] serve two complementary roles:
-//! 1. **Zero-overhead binary serialization**: [`StrictWriter`] and [`StrictReader`] emit and parse
-//!    confined little-endian byte streams directly while ignoring type-registration hooks.
-//! 2. **Schema & AST introspection**: downstream crates such as `strict_types` implement custom
-//!    [`TypedWrite`] builders that inspect `Define*` steps and `register_*` hooks to construct
-//!    complete type-system definitions from [`StrictEncode`] implementations.
+//! Core strict encoding and decoding traits for deterministic confined binary serialization.
 
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 use core::mem::size_of;
 
-use amplify::confined::{self, Confined, ItemLen, U24MAX};
+use amplify::confined::{self, Confined, U24MAX};
 use amplify::io::IoError;
 #[cfg(feature = "std")]
 use amplify::io::{ConfinedReader, ConfinedWriter, StdIo};
 use amplify::num::u24;
-use amplify::Wrapper;
 
-use super::{DecodeError, DecodeRawLe, VariantName};
 use crate::{
-    DeserializeError, FieldName, Primitive, SerializeError, Sizing, StrictDumb, StrictEnum,
-    StrictReader, StrictStruct, StrictSum, StrictTuple, StrictType, StrictUnion, StrictWriter,
+    DecodeError, DecodeRawLe, DeserializeError, SerializeError, StrictReader, StrictWriter,
 };
-
-pub trait TypedParent: Sized {}
 
 pub trait WriteRaw {
     fn write_raw<const MAX_LEN: usize>(&mut self, bytes: impl AsRef<[u8]>) -> Result<(), IoError>;
@@ -77,97 +65,10 @@ impl<T: WriteRaw> WriteRaw for &mut T {
     fn write_raw<const MAX_LEN: usize>(&mut self, bytes: impl AsRef<[u8]>) -> Result<(), IoError> {
         (*self).write_raw::<MAX_LEN>(bytes)
     }
-}
 
-#[allow(unused_variables)]
-pub trait TypedWrite: Sized {
-    type TupleWriter: WriteTuple<Parent = Self>;
-    type StructWriter: WriteStruct<Parent = Self>;
-    type UnionDefiner: DefineUnion<Parent = Self>;
-    type RawWriter: WriteRaw;
-
-    #[doc(hidden)]
-    fn raw_writer(&mut self) -> &mut Self::RawWriter;
-
-    fn write_union<T: StrictUnion>(
-        self,
-        inner: impl FnOnce(Self::UnionDefiner) -> Result<Self, IoError>,
-    ) -> Result<Self, IoError>;
-    fn write_enum<T: StrictEnum>(self, value: T) -> Result<Self, IoError>
-    where u8: From<T>;
-    fn write_tuple<T: StrictTuple>(
-        self,
-        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, IoError>,
-    ) -> Result<Self, IoError>;
-    fn write_struct<T: StrictStruct>(
-        self,
-        inner: impl FnOnce(Self::StructWriter) -> Result<Self, IoError>,
-    ) -> Result<Self, IoError>;
     #[inline]
-    fn write_newtype<T: StrictTuple>(self, value: &impl StrictEncode) -> Result<Self, IoError> {
-        self.write_tuple::<T>(|writer| Ok(writer.write_field(value)?.complete()))
-    }
-
-    #[doc(hidden)]
-    #[inline]
-    fn register_primitive(self, prim: Primitive) -> Self { self }
-    #[doc(hidden)]
-    #[inline]
-    fn register_array(self, ty: &impl StrictEncode, len: u16) -> Self { self }
-    #[doc(hidden)]
-    #[inline]
-    fn register_unicode(self, sizing: Sizing) -> Self { self }
-    #[doc(hidden)]
-    #[inline]
-    fn register_rstring(
-        self,
-        c: &impl StrictEncode,
-        c1: &impl StrictEncode,
-        sizing: Sizing,
-    ) -> Self {
-        self
-    }
-    #[doc(hidden)]
-    #[inline]
-    fn register_list(self, ty: &impl StrictEncode, sizing: Sizing) -> Self { self }
-    #[doc(hidden)]
-    #[inline]
-    fn register_set(self, ty: &impl StrictEncode, sizing: Sizing) -> Self { self }
-    #[doc(hidden)]
-    #[inline]
-    fn register_map(self, ket: &impl StrictEncode, ty: &impl StrictEncode, sizing: Sizing) -> Self {
-        self
-    }
-
-    /// Used by unicode strings, ASCII strings and restricted char set strings.
-    #[doc(hidden)]
-    #[inline]
-    fn write_string<const MAX_LEN: usize>(
-        mut self,
-        bytes: impl AsRef<[u8]>,
-    ) -> Result<Self, IoError> {
-        let bytes = bytes.as_ref();
-        self.raw_writer().write_raw_len::<MAX_LEN>(bytes.len())?;
-        self.raw_writer().write_raw::<MAX_LEN>(bytes)?;
-        Ok(self)
-    }
-
-    /// Vec and sets - excluding strings, written by [`Self::write_string`].
-    #[doc(hidden)]
-    #[inline]
-    fn write_collection<C: ItemLen, const MIN_LEN: usize, const MAX_LEN: usize>(
-        mut self,
-        col: &Confined<C, MIN_LEN, MAX_LEN>,
-    ) -> Result<Self, IoError>
-    where
-        for<'a> &'a C: IntoIterator,
-        for<'a> <&'a C as IntoIterator>::Item: StrictEncode,
-    {
-        self.raw_writer().write_raw_len::<MAX_LEN>(col.len())?;
-        for item in col {
-            self = item.strict_encode(self)?;
-        }
-        Ok(self)
+    fn write_raw_array<const LEN: usize>(&mut self, raw: [u8; LEN]) -> Result<(), IoError> {
+        (*self).write_raw_array::<LEN>(raw)
     }
 }
 
@@ -209,190 +110,23 @@ impl<T: ReadRaw> ReadRaw for &mut T {
     }
 }
 
-pub trait TypedRead {
-    type TupleReader<'parent>: ReadTuple
-    where Self: 'parent;
-    type StructReader<'parent>: ReadStruct
-    where Self: 'parent;
-    type UnionReader: ReadUnion;
-    type RawReader: ReadRaw;
-
-    #[doc(hidden)]
-    fn raw_reader(&mut self) -> &mut Self::RawReader;
-
-    fn read_union<T: StrictUnion>(
-        &mut self,
-        inner: impl FnOnce(VariantName, &mut Self::UnionReader) -> Result<T, DecodeError>,
-    ) -> Result<T, DecodeError>;
-
-    fn read_enum<T: StrictEnum>(&mut self) -> Result<T, DecodeError>
-    where u8: From<T>;
-
-    fn read_tuple<'parent, 'me, T: StrictTuple>(
-        &'me mut self,
-        inner: impl FnOnce(&mut Self::TupleReader<'parent>) -> Result<T, DecodeError>,
-    ) -> Result<T, DecodeError>
-    where
-        Self: 'parent,
-        'me: 'parent;
-
-    fn read_struct<'parent, 'me, T: StrictStruct>(
-        &'me mut self,
-        inner: impl FnOnce(&mut Self::StructReader<'parent>) -> Result<T, DecodeError>,
-    ) -> Result<T, DecodeError>
-    where
-        Self: 'parent,
-        'me: 'parent;
-
-    #[inline]
-    fn read_newtype<T: StrictTuple + Wrapper>(&mut self) -> Result<T, DecodeError>
-    where T::Inner: StrictDecode {
-        self.read_tuple(|reader| reader.read_field().map(T::from_inner))
-    }
-
-    #[doc(hidden)]
-    #[inline]
-    fn read_string<const MAX_LEN: usize>(&mut self) -> Result<Vec<u8>, DecodeError> {
-        let len = self.raw_reader().read_raw_len::<MAX_LEN>()?;
-        self.raw_reader().read_raw::<MAX_LEN>(len).map_err(DecodeError::from)
-    }
-}
-
-pub trait DefineTuple: Sized {
-    type Parent: TypedParent;
-    fn define_field<T: StrictEncode + StrictDumb>(self) -> Self;
-    fn complete(self) -> Self::Parent;
-}
-
-pub trait WriteTuple: Sized {
-    type Parent: TypedParent;
-    fn write_field(self, value: &impl StrictEncode) -> Result<Self, IoError>;
-    fn complete(self) -> Self::Parent;
-}
-
-pub trait ReadTuple {
-    fn read_field<T: StrictDecode>(&mut self) -> Result<T, DecodeError>;
-}
-
-pub trait DefineStruct: Sized {
-    type Parent: TypedParent;
-    fn define_field<T: StrictEncode + StrictDumb>(self, name: FieldName) -> Self;
-    fn complete(self) -> Self::Parent;
-}
-
-pub trait WriteStruct: Sized {
-    type Parent: TypedParent;
-    fn write_field(self, name: FieldName, value: &impl StrictEncode) -> Result<Self, IoError>;
-    fn complete(self) -> Self::Parent;
-}
-
-pub trait ReadStruct {
-    fn read_field<T: StrictDecode>(&mut self, field: FieldName) -> Result<T, DecodeError>;
-}
-
-pub trait DefineEnum: Sized {
-    type Parent: TypedWrite;
-    type EnumWriter: WriteEnum<Parent = Self::Parent>;
-    fn define_variant(self, name: VariantName) -> Self;
-    fn complete(self) -> Self::EnumWriter;
-}
-
-pub trait WriteEnum: Sized {
-    type Parent: TypedWrite;
-    fn write_variant(self, name: VariantName) -> Result<Self, IoError>;
-    fn complete(self) -> Self::Parent;
-}
-
-pub trait DefineUnion: Sized {
-    type Parent: TypedWrite;
-    type TupleDefiner: DefineTuple<Parent = Self>;
-    type StructDefiner: DefineStruct<Parent = Self>;
-    type UnionWriter: WriteUnion<Parent = Self::Parent>;
-
-    fn define_unit(self, name: VariantName) -> Self;
-    fn define_newtype<T: StrictEncode + StrictDumb>(self, name: VariantName) -> Self {
-        self.define_tuple(name, |definer| definer.define_field::<T>().complete())
-    }
-    fn define_tuple(
-        self,
-        name: VariantName,
-        inner: impl FnOnce(Self::TupleDefiner) -> Self,
-    ) -> Self;
-    fn define_struct(
-        self,
-        name: VariantName,
-        inner: impl FnOnce(Self::StructDefiner) -> Self,
-    ) -> Self;
-
-    fn complete(self) -> Self::UnionWriter;
-}
-
-pub trait WriteUnion: Sized {
-    type Parent: TypedWrite;
-    type TupleWriter: WriteTuple<Parent = Self>;
-    type StructWriter: WriteStruct<Parent = Self>;
-
-    fn write_unit(self, name: VariantName) -> Result<Self, IoError>;
-    fn write_newtype(self, name: VariantName, value: &impl StrictEncode) -> Result<Self, IoError> {
-        self.write_tuple(name, |writer| Ok(writer.write_field(value)?.complete()))
-    }
-    fn write_tuple(
-        self,
-        name: VariantName,
-        inner: impl FnOnce(Self::TupleWriter) -> Result<Self, IoError>,
-    ) -> Result<Self, IoError>;
-    fn write_struct(
-        self,
-        name: VariantName,
-        inner: impl FnOnce(Self::StructWriter) -> Result<Self, IoError>,
-    ) -> Result<Self, IoError>;
-
-    fn complete(self) -> Self::Parent;
-}
-
-pub trait ReadUnion: Sized {
-    type TupleReader<'parent>: ReadTuple
-    where Self: 'parent;
-    type StructReader<'parent>: ReadStruct
-    where Self: 'parent;
-
-    fn read_tuple<'parent, 'me, T: StrictSum>(
-        &'me mut self,
-        inner: impl FnOnce(&mut Self::TupleReader<'parent>) -> Result<T, DecodeError>,
-    ) -> Result<T, DecodeError>
-    where
-        Self: 'parent,
-        'me: 'parent;
-
-    fn read_struct<'parent, 'me, T: StrictSum>(
-        &'me mut self,
-        inner: impl FnOnce(&mut Self::StructReader<'parent>) -> Result<T, DecodeError>,
-    ) -> Result<T, DecodeError>
-    where
-        Self: 'parent,
-        'me: 'parent;
-
-    fn read_newtype<T: StrictSum + From<I>, I: StrictDecode>(&mut self) -> Result<T, DecodeError> {
-        self.read_tuple(|reader| reader.read_field::<I>().map(T::from))
-    }
-}
-
-pub trait StrictEncode: StrictType {
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, IoError>;
+pub trait StrictEncode {
+    fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError>;
 
     #[inline]
     fn strict_write(&self, writer: impl WriteRaw) -> Result<(), IoError> {
-        let w = StrictWriter::with(writer);
-        self.strict_encode(w)?;
-        Ok(())
+        self.strict_encode(StrictWriter::with(writer)).map(|_| ())
     }
 
     #[doc(hidden)]
     #[inline]
-    fn strict_encode_slice<W: TypedWrite, const MAX_LEN: usize>(
+    fn strict_encode_slice<W: WriteRaw, const MAX_LEN: usize>(
         slice: &[Self],
         mut writer: W,
-    ) -> Result<W, IoError> {
+    ) -> Result<W, IoError>
+    where
+        Self: Sized,
+    {
         for item in slice {
             writer = item.strict_encode(writer)?;
         }
@@ -400,8 +134,8 @@ pub trait StrictEncode: StrictType {
     }
 }
 
-pub trait StrictDecode: StrictType {
-    fn strict_decode(reader: &mut impl TypedRead) -> Result<Self, DecodeError>;
+pub trait StrictDecode: Sized {
+    fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError>;
 
     #[inline]
     fn strict_read(reader: impl ReadRaw) -> Result<Self, DecodeError> {
@@ -412,20 +146,16 @@ pub trait StrictDecode: StrictType {
     #[doc(hidden)]
     #[inline]
     fn strict_decode_array<const LEN: usize>(
-        reader: &mut impl TypedRead,
-    ) -> Result<[Self; LEN], DecodeError>
-    where Self: Copy + StrictDumb {
-        let mut ar = [Self::strict_dumb(); LEN];
-        for c in &mut ar {
-            *c = Self::strict_decode(reader)?;
-        }
-        Ok(ar)
+        reader: &mut impl ReadRaw,
+    ) -> Result<[Self; LEN], DecodeError> {
+        let vec = Self::strict_decode_vec::<LEN>(reader, LEN)?;
+        Ok(<[Self; LEN]>::try_from(vec).unwrap_or_else(|_| unreachable!()))
     }
 
     #[doc(hidden)]
     #[inline]
     fn strict_decode_vec<const MAX_LEN: usize>(
-        reader: &mut impl TypedRead,
+        reader: &mut impl ReadRaw,
         len: usize,
     ) -> Result<Vec<Self>, DecodeError> {
         let max_prealloc = match size_of::<Self>() {
@@ -440,21 +170,21 @@ pub trait StrictDecode: StrictType {
     }
 }
 
-impl<T: StrictEncode> StrictEncode for &T {
+impl<T: StrictEncode + ?Sized> StrictEncode for &T {
     #[inline]
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, IoError> {
+    fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
         (*self).strict_encode(writer)
     }
 }
 
-impl<T> StrictEncode for PhantomData<T> {
+impl<T: ?Sized> StrictEncode for PhantomData<T> {
     #[inline]
-    fn strict_encode<W: TypedWrite>(&self, writer: W) -> Result<W, IoError> { Ok(writer) }
+    fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> { Ok(writer) }
 }
 
-impl<T> StrictDecode for PhantomData<T> {
+impl<T: ?Sized> StrictDecode for PhantomData<T> {
     #[inline]
-    fn strict_decode(_reader: &mut impl TypedRead) -> Result<Self, DecodeError> { Ok(default!()) }
+    fn strict_decode(_reader: &mut impl ReadRaw) -> Result<Self, DecodeError> { Ok(PhantomData) }
 }
 
 // TODO: Provide max length as a trait-level const

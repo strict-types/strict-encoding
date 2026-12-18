@@ -61,29 +61,85 @@ pub fn encoding<T: StrictEncode + StrictDecode + Debug + Eq>(val: &T, expect: im
 
 #[cfg(test)]
 mod tests {
+    use alloc::boxed::Box;
     use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
     use alloc::string::{String, ToString};
     use alloc::vec;
     use alloc::vec::Vec;
+    use core::marker::PhantomData;
     use core::num::{NonZeroU128, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU8};
 
     use amplify::ascii::AsciiString;
-    use amplify::confined::{self, Confined};
+    use amplify::confined::{self, AlphaCaps, AlphaNumLodash, Confined};
+    use amplify::num::{
+        i1024, i256, i512, u1, u1024, u2, u24, u256, u3, u4, u40, u48, u5, u512, u56, u6, u7,
+    };
     use amplify::Bytes32;
 
     use super::*;
-    use crate::{
-        DecodeError, DeserializeError, StrictDeserialize, StrictSerialize, StrictType, TypeName,
-    };
+    use crate::{DecodeError, RString};
 
     #[test]
-    fn nonzero_primitive_names_and_zero_rejection() {
-        assert_eq!(NonZeroU8::strict_name(), Some(tn!("N8")));
-        assert_eq!(NonZeroU16::strict_name(), Some(tn!("N16")));
-        assert_eq!(NonZeroU32::strict_name(), Some(tn!("N32")));
-        assert_eq!(NonZeroU64::strict_name(), Some(tn!("N64")));
-        assert_eq!(NonZeroU128::strict_name(), Some(tn!("N128")));
+    fn bool_and_subbyte_uint_wire_parity_and_errors() {
+        encoding(&false, [0x00]);
+        encoding(&true, [0x01]);
 
+        let mut r = StrictReader::in_memory::<16>([2u8]);
+        assert_eq!(bool::strict_decode(&mut r), Err(DecodeError::InvalidBool(2)));
+        let mut r = StrictReader::in_memory::<16>([0xFFu8]);
+        assert_eq!(bool::strict_decode(&mut r), Err(DecodeError::InvalidBool(0xFF)));
+
+        encoding(&u1::with(0), [0]);
+        encoding(&u1::with(1), [1]);
+        encoding(&u2::with(3), [3]);
+        encoding(&u3::with(7), [7]);
+        encoding(&u4::with(15), [15]);
+        encoding(&u5::with(31), [31]);
+        encoding(&u6::with(63), [63]);
+        encoding(&u7::with(127), [127]);
+
+        macro_rules! assert_bad_subbyte {
+            ($ty:ty, $bad:expr) => {{
+                let mut r = StrictReader::in_memory::<16>([$bad]);
+                assert!(matches!(
+                    <$ty>::strict_decode(&mut r),
+                    Err(DecodeError::EnumTagNotKnown(_, b)) if b == $bad
+                ));
+            }};
+        }
+        assert_bad_subbyte!(u1, 2);
+        assert_bad_subbyte!(u2, 4);
+        assert_bad_subbyte!(u3, 8);
+        assert_bad_subbyte!(u4, 16);
+        assert_bad_subbyte!(u5, 32);
+        assert_bad_subbyte!(u6, 64);
+        assert_bad_subbyte!(u7, 128);
+    }
+
+    #[test]
+    fn primitives_and_nonzero_wire_parity() {
+        encoding(&(), []);
+        encoding(&PhantomData::<u64>, []);
+        encoding(&0x42u8, [0x42]);
+        encoding(&0x0102u16, [0x02, 0x01]);
+        encoding(&u24::with(0x010203), [0x03, 0x02, 0x01]);
+        encoding(&0x0102_0304u32, [0x04, 0x03, 0x02, 0x01]);
+        encoding(&u40::with(0x0001_0203_0405_u64), [0x05, 0x04, 0x03, 0x02, 0x01]);
+        encoding(&u48::with(0x0102_0304_0506u64), [0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
+        encoding(&u56::with(0x0001_0203_0405_0607_u64), [0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
+        encoding_roundtrip(&u256::from(0xDEAD_BEEF_CAFE_BABEu64));
+        encoding_roundtrip(&u512::from(123456789u64));
+        encoding_roundtrip(&u1024::from(987654321u64));
+
+        encoding(&(-1i8), [0xFF]);
+        encoding(&(-2i16), [0xFE, 0xFF]);
+        encoding(&(-3i32), [0xFD, 0xFF, 0xFF, 0xFF]);
+        encoding_roundtrip(&i256::from(-42i64));
+        encoding_roundtrip(&i512::from(-999i64));
+        encoding_roundtrip(&i1024::from(-123456i64));
+
+        encoding(&NonZeroU8::new(5).unwrap(), [5]);
+        encoding(&NonZeroU16::new(0x0102).unwrap(), [0x02, 0x01]);
         encoding(&NonZeroU32::new(0x0102_0304).unwrap(), [0x04, 0x03, 0x02, 0x01]);
         encoding(&NonZeroU64::new(7).unwrap(), 7u64.to_le_bytes());
         encoding(&NonZeroU128::new(9).unwrap(), 9u128.to_le_bytes());
@@ -93,32 +149,77 @@ mod tests {
     }
 
     #[test]
-    fn truncated_large_len_does_not_oom() {
-        // 4-byte length claiming u32::MAX items with 0 payload bytes must fail with
-        // Io(UnexpectedEof) or Oversize, never aborting with an allocation panic.
-        let payload = [0xFFu8, 0xFF, 0xFF, 0xFF];
-
-        let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>(payload);
+    fn option_box_and_non_copy_arrays() {
+        encoding(&Option::<u16>::None, [0x00]);
+        encoding(&Some(0x0102u16), [0x01, 0x02, 0x01]);
+        let mut r = StrictReader::in_memory::<16>([2u8]);
         assert!(matches!(
-            Confined::<Vec<u64>, 0, { u32::MAX as usize }>::strict_decode(&mut r),
-            Err(DecodeError::Io(_))
+            Option::<u16>::strict_decode(&mut r),
+            Err(DecodeError::UnionTagNotKnown(_, 2))
         ));
 
-        let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>(payload);
-        assert!(matches!(
-            Confined::<Vec<u8>, 0, { u32::MAX as usize }>::strict_decode(&mut r),
-            Err(DecodeError::Io(_))
-        ));
+        encoding(&Box::new(0x0102u16), [0x02, 0x01]);
 
-        let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>(payload);
-        assert!(matches!(
-            Confined::<VecDeque<u64>, 0, { u32::MAX as usize }>::strict_decode(&mut r),
-            Err(DecodeError::Io(_))
-        ));
+        // Non-Default array elements
+        let nz_arr =
+            [NonZeroU16::new(1).unwrap(), NonZeroU16::new(2).unwrap(), NonZeroU16::new(3).unwrap()];
+        encoding(&nz_arr, [1, 0, 2, 0, 3, 0]);
+
+        // Non-Copy heap-allocated array elements without StrictDumb
+        let non_copy_arr = [
+            Confined::<Vec<u8>, 0, 8>::try_from(vec![1u8, 2]).unwrap(),
+            Confined::<Vec<u8>, 0, 8>::try_from(vec![3u8]).unwrap(),
+        ];
+        encoding(&non_copy_arr, [2, 1, 2, 1, 3]);
     }
 
     #[test]
-    fn early_confinement_bounds_enforcement() {
+    fn truncated_hostile_len_does_not_oom() {
+        // Test both u32::MAX (exceeds remaining after 4-byte prefix) AND u32::MAX - 4
+        // (exact fit in remaining(), exercising the 64 KiB chunked read_raw / prealloc cap).
+        for payload in [[0xFFu8, 0xFF, 0xFF, 0xFF], [0xFBu8, 0xFF, 0xFF, 0xFF]] {
+            let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>(payload);
+            assert!(matches!(
+                Confined::<Vec<u64>, 0, { u32::MAX as usize }>::strict_decode(&mut r),
+                Err(DecodeError::Io(_))
+            ));
+
+            let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>(payload);
+            assert!(matches!(
+                Confined::<Vec<u8>, 0, { u32::MAX as usize }>::strict_decode(&mut r),
+                Err(DecodeError::Io(_))
+            ));
+
+            let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>(payload);
+            assert!(matches!(
+                Confined::<VecDeque<u64>, 0, { u32::MAX as usize }>::strict_decode(&mut r),
+                Err(DecodeError::Io(_))
+            ));
+
+            let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>(payload);
+            assert!(matches!(
+                Confined::<String, 0, { u32::MAX as usize }>::strict_decode(&mut r),
+                Err(DecodeError::Io(_))
+            ));
+
+            let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>(payload);
+            assert!(matches!(
+                Confined::<AsciiString, 0, { u32::MAX as usize }>::strict_decode(&mut r),
+                Err(DecodeError::Io(_))
+            ));
+
+            let mut r = StrictReader::in_memory::<{ u32::MAX as usize }>(payload);
+            assert!(matches!(
+                RString::<AlphaNumLodash, AlphaNumLodash, 0, { u32::MAX as usize }>::strict_decode(
+                    &mut r
+                ),
+                Err(DecodeError::Io(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn early_confinement_bounds_and_rstring() {
         // Oversize length prefix (5 > MAX_LEN = 4) rejected before reading elements
         let buf = [5u8, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0];
         let mut r = StrictReader::in_memory::<64>(buf);
@@ -138,7 +239,7 @@ mod tests {
         );
         assert_eq!(r.unbox().count(), 1);
 
-        // Confined<String> and Confined<AsciiString> undersize check
+        // Confined<String>, Confined<AsciiString>, and RString undersize check
         let mut r = StrictReader::in_memory::<64>([0u8]);
         assert_eq!(
             Confined::<String, 1, 8>::strict_decode(&mut r),
@@ -149,6 +250,21 @@ mod tests {
             Confined::<AsciiString, 1, 8>::strict_decode(&mut r),
             Err(DecodeError::Confinement(confined::Error::Undersize { len: 0, min_len: 1 }))
         );
+        let mut r = StrictReader::in_memory::<64>([0u8]);
+        assert_eq!(
+            RString::<AlphaCaps, AlphaNumLodash, 1, 8>::strict_decode(&mut r),
+            Err(DecodeError::Confinement(confined::Error::Undersize { len: 0, min_len: 1 }))
+        );
+
+        // RString valid roundtrip and invalid leading char rejection
+        let ident = RString::<AlphaCaps, AlphaNumLodash, 1, 16>::from("Valid_1");
+        encoding(&ident, [7, b'V', b'a', b'l', b'i', b'd', b'_', b'1']);
+
+        let mut r = StrictReader::in_memory::<64>([3u8, b'1', b'a', b'b']);
+        assert!(matches!(
+            RString::<AlphaCaps, AlphaNumLodash, 1, 16>::strict_decode(&mut r),
+            Err(DecodeError::DataIntegrityError(_))
+        ));
     }
 
     #[test]
@@ -162,6 +278,16 @@ mod tests {
         let vec_u8 = Confined::<Vec<u8>, 0, 512>::try_from(vec![1u8, 2, 3, 4, 5]).unwrap();
         encoding(&vec_u8, [5, 0, 1, 2, 3, 4, 5]);
 
+        // Multi-chunk (> 64 KiB) u8 bulk encode & decode roundtrip
+        let big_raw: Vec<u8> = (0..150_000usize).map(|i| (i % 251) as u8).collect();
+        let big_blob = Confined::<Vec<u8>, 0, 200_000>::try_from(big_raw).unwrap();
+        let w = StrictWriter::in_memory::<210_000>();
+        let encoded_big = big_blob.strict_encode(w).unwrap().unbox().release();
+        let mut r = StrictReader::in_memory::<210_000>(&encoded_big);
+        let decoded_big = Confined::<Vec<u8>, 0, 200_000>::strict_decode(&mut r).unwrap();
+        assert_eq!(decoded_big, big_blob);
+        assert!(r.into_cursor().is_eof());
+
         let mut dq = VecDeque::new();
         dq.push_back(2u8);
         dq.push_front(1u8);
@@ -172,18 +298,41 @@ mod tests {
         let set = Confined::<BTreeSet<u16>, 0, 8>::try_from(BTreeSet::from([10u16, 20])).unwrap();
         encoding_roundtrip(&set);
 
+        // Deterministic set & map order enforcement
+        let mut r = StrictReader::in_memory::<16>([2u8, 20, 0, 10, 0]);
+        assert_eq!(
+            Confined::<BTreeSet<u16>, 0, 8>::strict_decode(&mut r),
+            Err(DecodeError::BrokenSetOrder)
+        );
+        let mut r = StrictReader::in_memory::<16>([2u8, 10, 0, 10, 0]);
+        assert_eq!(
+            Confined::<BTreeSet<u16>, 0, 8>::strict_decode(&mut r),
+            Err(DecodeError::RepeatedSetValue)
+        );
+
         let map = Confined::<BTreeMap<u8, u16>, 0, 8>::try_from(BTreeMap::from([
             (1u8, 100u16),
             (2, 200),
         ]))
         .unwrap();
         encoding_roundtrip(&map);
+
+        let mut r = StrictReader::in_memory::<16>([2u8, 2, 200, 0, 1, 100, 0]);
+        assert_eq!(
+            Confined::<BTreeMap<u8, u16>, 0, 8>::strict_decode(&mut r),
+            Err(DecodeError::BrokenMapOrder)
+        );
+        let mut r = StrictReader::in_memory::<16>([2u8, 1, 100, 0, 1, 200, 0]);
+        assert_eq!(
+            Confined::<BTreeMap<u8, u16>, 0, 8>::strict_decode(&mut r),
+            Err(DecodeError::RepeatedMapValue)
+        );
     }
 
     #[test]
     fn tuples_1_to_12_roundtrip() {
         encoding(&(42u8,), [42]);
-        encoding_roundtrip(&(1u8, 2u16));
+        encoding(&(NonZeroU8::new(3).unwrap(), 2u16), [3, 2, 0]);
         encoding_roundtrip(&(1u8, 2u16, 3u32, 4u64));
         encoding_roundtrip(&(1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8));
     }
@@ -198,25 +347,20 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn file_buffered_serialize_and_deserialize() {
+        use crate::{
+            DeserializeError, IoError, ReadRaw, StrictDeserialize, StrictSerialize, WriteRaw,
+        };
+
         #[derive(Clone, PartialEq, Eq, Debug, Default)]
         struct Blob(Confined<Vec<u8>, 0, 1024>);
-        impl StrictType for Blob {
-            const STRICT_LIB_NAME: &'static str = "TestLib";
-            fn strict_name() -> Option<TypeName> { Some(tn!("Blob")) }
-        }
-        impl crate::StrictProduct for Blob {}
-        impl crate::StrictTuple for Blob {
-            const FIELD_COUNT: u8 = 1;
-        }
         impl StrictEncode for Blob {
-            fn strict_encode<W: crate::TypedWrite>(&self, writer: W) -> Result<W, crate::IoError> {
-                writer.write_newtype::<Self>(&self.0)
+            fn strict_encode<W: WriteRaw>(&self, writer: W) -> Result<W, IoError> {
+                self.0.strict_encode(writer)
             }
         }
         impl StrictDecode for Blob {
-            fn strict_decode(reader: &mut impl crate::TypedRead) -> Result<Self, DecodeError> {
-                use crate::ReadTuple;
-                reader.read_tuple(|r| Ok(Self(r.read_field()?)))
+            fn strict_decode(reader: &mut impl ReadRaw) -> Result<Self, DecodeError> {
+                Confined::strict_decode(reader).map(Self)
             }
         }
         impl StrictSerialize for Blob {}

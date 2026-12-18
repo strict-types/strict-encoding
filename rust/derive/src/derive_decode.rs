@@ -22,48 +22,52 @@
 // the License.
 
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
-use syn::{Error, Result};
+use syn::{Error, Path, Result};
 
 use crate::params::{
-    DataInner, EnumKind, NamedFieldInfo, ParsedFields, StrictDerive, UnnamedFieldInfo,
+    DataInner, NamedFieldInfo, ParsedFields, ResolvedEnum, StrictDerive, UnnamedFieldInfo,
 };
 
-fn derive_struct_fields(fields: &[NamedFieldInfo], self_name: TokenStream2) -> TokenStream2 {
+fn derive_struct_fields(
+    fields: &[NamedFieldInfo],
+    self_name: TokenStream2,
+    crate_name: &Path,
+) -> TokenStream2 {
+    let mut decoded = Vec::with_capacity(fields.len());
     let mut skipped = Vec::new();
-    let mut field_name = Vec::with_capacity(fields.len());
-    let mut field_rename = Vec::with_capacity(fields.len());
     for named_field in fields {
-        let name = &named_field.name;
         if named_field.attr.skip {
-            skipped.push(name);
+            skipped.push(&named_field.name);
         } else {
-            field_name.push(name);
-            field_rename.push(named_field.attr.field_name(name));
+            decoded.push(&named_field.name);
         }
     }
     quote! {
-        #( let #field_name = r.read_field(fname!(#field_rename))?; )*
         ::core::result::Result::Ok(#self_name {
-            #(#field_name,)*
-            #(#skipped: ::core::default::Default::default()),*
+            #( #decoded: #crate_name::StrictDecode::strict_decode(reader)?, )*
+            #( #skipped: ::core::default::Default::default(), )*
         })
     }
 }
 
-fn derive_tuple_fields(fields: &[UnnamedFieldInfo], self_name: TokenStream2) -> TokenStream2 {
+fn derive_tuple_fields(
+    fields: &[UnnamedFieldInfo],
+    self_name: TokenStream2,
+    crate_name: &Path,
+) -> TokenStream2 {
     let mut field_idx = Vec::with_capacity(fields.len());
     let mut field_vars = Vec::with_capacity(fields.len());
     for (index, field) in fields.iter().enumerate() {
         if field.attr.skip {
             field_vars.push(quote! { ::core::default::Default::default() });
         } else {
-            let index = Ident::new(&format!("_{index}"), Span::call_site());
-            field_vars.push(quote! { #index });
-            field_idx.push(index);
+            let bind = Ident::new(&format!("__field_{index}"), Span::call_site());
+            field_vars.push(quote! { #bind });
+            field_idx.push(bind);
         }
     }
     quote! {
-        #( let #field_idx = r.read_field()?; )*
+        #( let #field_idx = #crate_name::StrictDecode::strict_decode(reader)?; )*
         ::core::result::Result::Ok(#self_name( #( #field_vars ),* ))
     }
 }
@@ -84,106 +88,121 @@ impl StrictDerive {
             }
             DataInner::Struct(ref parsed @ ParsedFields::Named(ref fields)) => {
                 parsed.validate_field_count(self.conf.span, "struct")?;
-                let inner = derive_struct_fields(fields, quote! { Self });
+                let inner = derive_struct_fields(fields, quote! { Self }, crate_name);
                 quote! {
                     fn strict_decode(
-                        reader: &mut impl #crate_name::TypedRead,
+                        reader: &mut impl #crate_name::ReadRaw,
                     ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
-                        use #crate_name::{TypedRead, ReadStruct, fname};
-                        reader.read_struct(|r| {
-                            #inner
-                        })
+                        #inner
                     }
                 }
             }
             DataInner::Struct(ref parsed @ ParsedFields::Unnamed(ref fields)) => {
                 parsed.validate_field_count(self.conf.span, "tuple struct")?;
-                let inner = derive_tuple_fields(fields, quote! { Self });
+                let inner = derive_tuple_fields(fields, quote! { Self }, crate_name);
                 quote! {
                     fn strict_decode(
-                        reader: &mut impl #crate_name::TypedRead,
+                        reader: &mut impl #crate_name::ReadRaw,
                     ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
-                        use #crate_name::{TypedRead, ReadTuple};
-                        reader.read_tuple(|r| {
-                            #inner
-                        })
+                        #inner
                     }
                 }
             }
             DataInner::Enum {
-                kind: EnumKind::Primitive,
-                ..
-            } => quote! {
-                fn strict_decode(
-                    reader: &mut impl #crate_name::TypedRead,
-                ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
-                    use #crate_name::TypedRead;
-                    reader.read_enum()
+                kind,
+                attr,
+                variants,
+            } => match self.resolve_enum(*kind, attr, variants)? {
+                ResolvedEnum::Primitive {
+                    variants,
+                    const_check,
+                } => {
+                    let var_name = variants.iter().map(|v| &v.name);
+                    quote! {
+                        fn strict_decode(
+                            reader: &mut impl #crate_name::ReadRaw,
+                        ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
+                            #const_check
+                            let tag = <u8 as #crate_name::StrictDecode>::strict_decode(reader)?;
+                            match tag {
+                                #( x if x == (Self::#var_name as u8) => ::core::result::Result::Ok(Self::#var_name), )*
+                                wrong => ::core::result::Result::Err(#crate_name::DecodeError::EnumTagNotKnown(
+                                    ::core::convert::From::from(::core::any::type_name::<Self>()),
+                                    wrong,
+                                )),
+                            }
+                        }
+                    }
+                }
+                ResolvedEnum::Associated {
+                    variants,
+                    const_check,
+                } => {
+                    let mut arms = Vec::with_capacity(variants.len());
+                    for (var, tag) in variants {
+                        let var_name = &var.name;
+                        let empty_ctor = match &var.fields {
+                            ParsedFields::Unit => Some(quote! { Self::#var_name }),
+                            ParsedFields::Unnamed(fields) if fields.is_empty() => {
+                                Some(quote! { Self::#var_name() })
+                            }
+                            ParsedFields::Named(fields) if fields.is_empty() => {
+                                Some(quote! { Self::#var_name {} })
+                            }
+                            _ => None,
+                        };
+                        if let Some(ctor) = empty_ctor {
+                            arms.push(quote! {
+                                #tag => ::core::result::Result::Ok(#ctor),
+                            });
+                            continue;
+                        }
+                        let arm = match &var.fields {
+                            ParsedFields::Unit => unreachable!(),
+                            ParsedFields::Unnamed(fields) => {
+                                let inner = derive_tuple_fields(
+                                    fields,
+                                    quote! { Self::#var_name },
+                                    crate_name,
+                                );
+                                quote! {
+                                    #tag => {
+                                        #inner
+                                    }
+                                }
+                            }
+                            ParsedFields::Named(fields) => {
+                                let inner = derive_struct_fields(
+                                    fields,
+                                    quote! { Self::#var_name },
+                                    crate_name,
+                                );
+                                quote! {
+                                    #tag => #inner,
+                                }
+                            }
+                        };
+                        arms.push(arm);
+                    }
+
+                    quote! {
+                        fn strict_decode(
+                            reader: &mut impl #crate_name::ReadRaw,
+                        ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
+                            #const_check
+                            let tag = <u8 as #crate_name::StrictDecode>::strict_decode(reader)?;
+                            match tag {
+                                #( #arms )*
+                                #[allow(unreachable_patterns)]
+                                wrong => ::core::result::Result::Err(#crate_name::DecodeError::UnionTagNotKnown(
+                                    ::core::convert::From::from(::core::any::type_name::<Self>()),
+                                    wrong,
+                                )),
+                            }
+                        }
+                    }
                 }
             },
-            DataInner::Enum {
-                kind: EnumKind::Associated,
-                variants,
-                ..
-            } => {
-                let mut read_variants = Vec::with_capacity(variants.len());
-                for var in variants {
-                    let var_name = &var.name;
-                    let name = var.attr.variant_name(var_name);
-                    let empty_ctor = match &var.fields {
-                        ParsedFields::Unit => Some(quote! { Self::#var_name }),
-                        ParsedFields::Unnamed(fields) if fields.is_empty() => {
-                            Some(quote! { Self::#var_name() })
-                        }
-                        ParsedFields::Named(fields) if fields.is_empty() => {
-                            Some(quote! { Self::#var_name {} })
-                        }
-                        _ => None,
-                    };
-                    if let Some(ctor) = empty_ctor {
-                        read_variants.push(quote! {
-                            #name => ::core::result::Result::Ok(#ctor),
-                        });
-                        continue;
-                    }
-                    var.fields.validate_field_count(var_name.span(), "enum variant")?;
-                    let arm = match &var.fields {
-                        ParsedFields::Unit => unreachable!(),
-                        ParsedFields::Unnamed(fields) => {
-                            let inner = derive_tuple_fields(fields, quote! { Self::#var_name });
-                            quote! {
-                                #name => r.read_tuple(|r| {
-                                    #inner
-                                }),
-                            }
-                        }
-                        ParsedFields::Named(fields) => {
-                            let inner = derive_struct_fields(fields, quote! { Self::#var_name });
-                            quote! {
-                                #name => r.read_struct(|r| {
-                                    #inner
-                                }),
-                            }
-                        }
-                    };
-                    read_variants.push(arm);
-                }
-
-                quote! {
-                    fn strict_decode(
-                        reader: &mut impl #crate_name::TypedRead,
-                    ) -> ::core::result::Result<Self, #crate_name::DecodeError> {
-                        #[allow(unused_imports)]
-                        use #crate_name::{TypedRead, ReadUnion, ReadTuple, ReadStruct, fname};
-                        reader.read_union(|field_name, r| {
-                            match field_name.as_str() {
-                                #( #read_variants )*
-                                _ => unreachable!(),
-                            }
-                        })
-                    }
-                }
-            }
             DataInner::Union | DataInner::Uninhabited => unreachable!(),
         };
 

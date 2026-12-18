@@ -24,26 +24,37 @@
 // Coding conventions
 #![recursion_limit = "256"]
 #![forbid(unsafe_code)]
+#![deny(
+    non_upper_case_globals,
+    non_camel_case_types,
+    non_snake_case,
+    unused_mut,
+    unused_imports,
+    dead_code
+)]
 
-//! Derivation macros for strict encoding. To learn more about strict encoding
+//! Derivation macros for strict binary encoding. To learn more about strict encoding
 //! please check the `strict_encoding` crate.
 //!
 //! # Derivation macros
 //!
 //! This library exports the following derivation macros:
-//! - `#[derive(`[`StrictDumb`]`)]`
-//! - `#[derive(`[`StrictType`]`)]`
 //! - `#[derive(`[`StrictEncode`]`)]`
 //! - `#[derive(`[`StrictDecode`]`)]`
 //!
 //! # Attributes
 //!
-//! Behavior of the derivation macros can be customized with the `#[strict_type(...)]`
-//! attribute at container, variant, and field levels:
-//! - **Container level**: `lib = ...` (required), `crate = ...`, `rename = "..."`, `dumb = ...`,
-//!   `tags = repr | order | custom`, `into_u8`, `try_from_u8`.
-//! - **Variant level**: `tag = ...`, `rename = "..."`, `dumb`.
-//! - **Field level**: `rename = "..."`, `dumb = ...`, `skip`.
+//! Behavior of the derivation macros can be customized with `#[strict_type(...)]` (shared with
+//! `strict_types` derive macros so a single attribute works across all four traits) or
+//! `#[strict_encoding(...)]`:
+//! - **Container level**: `crate = ...`, `tags = repr | order | custom` (required for enums).
+//!   Type-system parameters `lib = ...`, `rename = "..."`, `dumb = ...`, `into_u8`, and
+//!   `try_from_u8` are accepted as optional ignored parameters for seamless coexistence with
+//!   `#[derive(StrictDumb, StrictType)]`.
+//! - **Variant level**: `tag = ...` (`u8` integer literal). `rename = "..."` and `dumb` are
+//!   accepted and ignored.
+//! - **Field level**: `skip` (omits field during encoding and initializes with `Default::default()`
+//!   during decoding). `rename = "..."` (named fields) and `dumb = ...` are accepted and ignored.
 
 #[macro_use]
 extern crate quote;
@@ -52,8 +63,6 @@ extern crate proc_macro;
 extern crate syn;
 
 pub(crate) mod params;
-mod derive_dumb;
-mod derive_type;
 mod derive_encode;
 mod derive_decode;
 
@@ -62,28 +71,60 @@ use syn::DeriveInput;
 
 use crate::params::StrictDerive;
 
-/// Derives [`StrictDumb`] implementation for the type.
-#[proc_macro_derive(StrictDumb, attributes(strict_type))]
-pub fn derive_strict_dumb(input: TokenStream) -> TokenStream {
-    let derive_input = parse_macro_input!(input as DeriveInput);
-    StrictDerive::try_from(derive_input)
-        .and_then(|engine| engine.derive_dumb())
-        .unwrap_or_else(|e| e.to_compile_error())
-        .into()
-}
-
-/// Derives [`StrictType`] implementation for the type.
-#[proc_macro_derive(StrictType, attributes(strict_type))]
-pub fn derive_strict_type(input: TokenStream) -> TokenStream {
-    let derive_input = parse_macro_input!(input as DeriveInput);
-    StrictDerive::try_from(derive_input)
-        .and_then(|engine| engine.derive_type())
-        .unwrap_or_else(|e| e.to_compile_error())
-        .into()
-}
-
-/// Derives [`StrictEncode`] implementation for the type.
-#[proc_macro_derive(StrictEncode, attributes(strict_type))]
+/// Derives `StrictEncode` implementation for the type.
+///
+/// ```
+/// use strict_encoding::{StrictDecode, StrictEncode};
+///
+/// #[derive(Copy, Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
+/// #[strict_type(tags = repr)]
+/// #[repr(u16)]
+/// enum ValidRepr {
+///     Zero = 0,
+///     Max = 255,
+/// }
+/// ```
+///
+/// Out-of-range (`> 255` or negative) enum discriminants on `tags = repr` enums are rejected at
+/// compile time via `const` evaluation:
+///
+/// ```compile_fail
+/// use strict_encoding::StrictEncode;
+///
+/// #[derive(StrictEncode)]
+/// #[strict_type(tags = repr)]
+/// #[repr(u16)]
+/// enum OverflowRepr {
+///     Small = 1,
+///     TooLarge = 256,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use strict_encoding::StrictEncode;
+///
+/// #[derive(StrictEncode)]
+/// #[strict_type(tags = repr)]
+/// #[repr(i8)]
+/// enum NegativeRepr {
+///     Neg = -1,
+///     Zero = 0,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use strict_encoding::StrictEncode;
+///
+/// #[derive(StrictEncode)]
+/// #[strict_type(tags = custom)]
+/// enum DuplicateCustomTags {
+///     #[strict_type(tag = 0x10)]
+///     First(u8),
+///     #[strict_type(tag = 16)]
+///     Second(u16),
+/// }
+/// ```
+#[proc_macro_derive(StrictEncode, attributes(strict_type, strict_encoding))]
 pub fn derive_strict_encode(input: TokenStream) -> TokenStream {
     let derive_input = parse_macro_input!(input as DeriveInput);
     StrictDerive::try_from(derive_input)
@@ -92,8 +133,23 @@ pub fn derive_strict_encode(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derives [`StrictDecode`] implementation for the type.
-#[proc_macro_derive(StrictDecode, attributes(strict_type))]
+/// Derives `StrictDecode` implementation for the type.
+///
+/// Discriminants exceeding `u8` (including `257` which would otherwise truncate to `1`) are
+/// rejected at compile time even when deriving only `StrictDecode`:
+///
+/// ```compile_fail
+/// use strict_encoding::StrictDecode;
+///
+/// #[derive(StrictDecode)]
+/// #[strict_type(tags = repr)]
+/// #[repr(u16)]
+/// enum TruncatedCollision {
+///     One = 1,
+///     TwoFiftySeven = 257,
+/// }
+/// ```
+#[proc_macro_derive(StrictDecode, attributes(strict_type, strict_encoding))]
 pub fn derive_strict_decode(input: TokenStream) -> TokenStream {
     let derive_input = parse_macro_input!(input as DeriveInput);
     StrictDerive::try_from(derive_input)
@@ -104,9 +160,38 @@ pub fn derive_strict_decode(input: TokenStream) -> TokenStream {
 
 #[cfg(test)]
 mod tests {
-    use syn::DeriveInput;
+    use proc_macro2::Span;
+    use syn::{DeriveInput, Ident};
 
     use crate::params::StrictDerive;
+
+    #[test]
+    fn reject_unit_struct_union_and_uninhabited_enum() {
+        let unit_struct: DeriveInput = parse_quote! {
+            struct UnitStruct;
+        };
+        let engine = StrictDerive::try_from(unit_struct).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("unit types"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("unit types"));
+
+        let c_union: DeriveInput = parse_quote! {
+            union RawUnion {
+                a: u8,
+                b: u16,
+            }
+        };
+        let engine = StrictDerive::try_from(c_union).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("unions"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("unions"));
+
+        let empty_enum: DeriveInput = parse_quote! {
+            #[strict_type(tags = repr)]
+            enum Never {}
+        };
+        let engine = StrictDerive::try_from(empty_enum).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("uninhabited enums"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("uninhabited enums"));
+    }
 
     #[test]
     fn reject_all_skipped_struct_and_tuple() {
@@ -118,55 +203,334 @@ mod tests {
             }
         };
         let engine = StrictDerive::try_from(input).unwrap();
-        assert!(engine.derive_type().unwrap_err().to_string().contains("non-skipped field"));
         assert!(engine.derive_encode().unwrap_err().to_string().contains("non-skipped field"));
         assert!(engine.derive_decode().unwrap_err().to_string().contains("non-skipped field"));
 
         let input: DeriveInput = parse_quote! {
-            #[strict_type(lib = "TestLib")]
-            struct AllSkippedTuple(#[strict_type(skip)] u8, #[strict_type(skip)] u16);
+            struct AllSkippedTuple(#[strict_type(skip)] u8, #[strict_encoding(skip)] u16);
         };
         let engine = StrictDerive::try_from(input).unwrap();
-        assert!(engine.derive_type().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("non-skipped field"));
+
+        let empty_braced: DeriveInput = parse_quote! {
+            struct EmptyBraced {}
+        };
+        let engine = StrictDerive::try_from(empty_braced).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("non-skipped field"));
+    }
+
+    #[test]
+    fn enforce_255_non_skipped_field_limit() {
+        let fields_256 = (0..256).map(|i| {
+            let id = Ident::new(&format!("f_{i}"), Span::call_site());
+            quote! { #id: u8 }
+        });
+        let too_many: DeriveInput = parse_quote! {
+            struct TooManyFields {
+                #( #fields_256 ),*
+            }
+        };
+        let engine = StrictDerive::try_from(too_many).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("more than 255"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("more than 255"));
+
+        // 255 non-skipped + 3 skipped fields is valid
+        let fields_255 = (0..255).map(|i| {
+            let id = Ident::new(&format!("f_{i}"), Span::call_site());
+            quote! { #id: u8 }
+        });
+        let ok_with_skips: DeriveInput = parse_quote! {
+            struct MaxFieldsWithSkips {
+                #( #fields_255, )*
+                #[strict_type(skip)]
+                s0: u8,
+                #[strict_type(skip)]
+                s1: u8,
+                #[strict_type(skip)]
+                s2: u8,
+            }
+        };
+        let engine = StrictDerive::try_from(ok_with_skips).unwrap();
+        assert!(engine.derive_encode().is_ok());
+        assert!(engine.derive_decode().is_ok());
     }
 
     #[test]
     fn reject_all_skipped_enum_variant() {
         let input: DeriveInput = parse_quote! {
             #[strict_type(lib = "TestLib", tags = order)]
-            enum BadEnum {
+            enum BadTupleVariant {
                 Ok(u8),
                 Bad(#[strict_type(skip)] u16),
             }
         };
         let engine = StrictDerive::try_from(input).unwrap();
-        assert!(engine.derive_type().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("non-skipped field"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("non-skipped field"));
+
+        let input: DeriveInput = parse_quote! {
+            #[strict_type(tags = order)]
+            enum BadNamedVariant {
+                Ok { a: u8 },
+                Bad { #[strict_type(skip)] a: u16 },
+            }
+        };
+        let engine = StrictDerive::try_from(input).unwrap();
         assert!(engine.derive_encode().unwrap_err().to_string().contains("non-skipped field"));
         assert!(engine.derive_decode().unwrap_err().to_string().contains("non-skipped field"));
     }
 
     #[test]
-    fn reject_duplicate_dumb_variants() {
-        let input: DeriveInput = parse_quote! {
-            #[strict_type(lib = "TestLib", tags = repr)]
-            #[repr(u8)]
-            enum TwoDumbs {
-                #[strict_type(dumb)]
-                A = 0,
-                #[strict_type(dumb)]
-                B = 1,
+    fn reject_invalid_enum_tag_modes_and_missing_custom_tags() {
+        let missing_tags: DeriveInput = parse_quote! {
+            enum NoTags {
+                A,
+                B,
             }
         };
-        let engine = StrictDerive::try_from(input).unwrap();
-        assert!(engine.derive_dumb().unwrap_err().to_string().contains("only a single"));
+        let engine = StrictDerive::try_from(missing_tags).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("`tags` argument"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("`tags` argument"));
+
+        let bad_tags_mode: DeriveInput = parse_quote! {
+            #[strict_type(tags = alphabetical)]
+            enum BadTagsMode {
+                A,
+                B,
+            }
+        };
+        assert!(StrictDerive::try_from(bad_tags_mode).is_err());
+
+        let prim_non_repr: DeriveInput = parse_quote! {
+            #[strict_type(tags = order)]
+            enum PrimOrder {
+                A,
+                B,
+            }
+        };
+        let engine = StrictDerive::try_from(prim_non_repr).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("tags = repr"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("tags = repr"));
+
+        let prim_with_var_tag: DeriveInput = parse_quote! {
+            #[strict_type(tags = repr)]
+            #[repr(u8)]
+            enum PrimWithVarTag {
+                #[strict_type(tag = 9)]
+                A = 1,
+            }
+        };
+        let engine = StrictDerive::try_from(prim_with_var_tag).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("not allowed"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("not allowed"));
+
+        let assoc_repr: DeriveInput = parse_quote! {
+            #[strict_type(tags = repr)]
+            #[repr(u8)]
+            enum AssocRepr {
+                A(u8) = 1,
+            }
+        };
+        let engine = StrictDerive::try_from(assoc_repr).unwrap();
+        assert!(engine
+            .derive_encode()
+            .unwrap_err()
+            .to_string()
+            .contains("cannot use `tags = repr`"));
+        assert!(engine
+            .derive_decode()
+            .unwrap_err()
+            .to_string()
+            .contains("cannot use `tags = repr`"));
+
+        let custom_missing_tag: DeriveInput = parse_quote! {
+            #[strict_type(tags = custom)]
+            enum MissingCustomTag {
+                #[strict_type(tag = 0x10)]
+                First(u8),
+                Second(u16),
+            }
+        };
+        let engine = StrictDerive::try_from(custom_missing_tag).unwrap();
+        assert!(engine
+            .derive_encode()
+            .unwrap_err()
+            .to_string()
+            .contains("tag is required for variant `Second`"));
+        assert!(engine
+            .derive_decode()
+            .unwrap_err()
+            .to_string()
+            .contains("tag is required for variant `Second`"));
     }
 
     #[test]
-    fn reject_removed_with_attribute() {
-        let input: DeriveInput = parse_quote! {
+    fn reject_out_of_range_duplicate_tags_and_over_256_variants() {
+        let tag_256: DeriveInput = parse_quote! {
+            #[strict_type(tags = custom)]
+            enum OverflowTag {
+                #[strict_type(tag = 256)]
+                A(u8),
+            }
+        };
+        assert!(StrictDerive::try_from(tag_256)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("must fit in `u8`"));
+
+        let tag_hex_overflow: DeriveInput = parse_quote! {
+            #[strict_type(tags = custom)]
+            enum HexOverflowTag {
+                #[strict_type(tag = 0x100)]
+                A(u8),
+            }
+        };
+        assert!(StrictDerive::try_from(tag_hex_overflow)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("must fit in `u8`"));
+
+        let tag_negative: DeriveInput = parse_quote! {
+            #[strict_type(tags = custom)]
+            enum NegativeTag {
+                #[strict_type(tag = -1)]
+                A(u8),
+            }
+        };
+        assert!(StrictDerive::try_from(tag_negative).is_err());
+
+        let dup_custom: DeriveInput = parse_quote! {
+            #[strict_type(tags = custom)]
+            enum DupCustom {
+                #[strict_type(tag = 0x10)]
+                First(u8),
+                #[strict_type(tag = 16)]
+                Second(u16),
+            }
+        };
+        let engine = StrictDerive::try_from(dup_custom).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("duplicate variant tag"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("duplicate variant tag"));
+
+        let dup_order_collide: DeriveInput = parse_quote! {
+            #[strict_type(tags = order)]
+            enum DupOrder {
+                #[strict_type(tag = 1)]
+                First(u8),
+                Second(u16),
+            }
+        };
+        let engine = StrictDerive::try_from(dup_order_collide).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("duplicate variant tag"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("duplicate variant tag"));
+
+        // Verify > 256 variants rejected, while 256 variants succeeds and emits const checks
+        let vars_257 = (0..257).map(|i| {
+            let id = Ident::new(&format!("V{i}"), Span::call_site());
+            quote! { #id(u8) }
+        });
+        let enum_257: DeriveInput = parse_quote! {
+            #[strict_type(tags = order)]
+            enum TooManyVariants {
+                #( #vars_257 ),*
+            }
+        };
+        let engine = StrictDerive::try_from(enum_257).unwrap();
+        assert!(engine.derive_encode().unwrap_err().to_string().contains("more than 256"));
+        assert!(engine.derive_decode().unwrap_err().to_string().contains("more than 256"));
+
+        let vars_256 = (0..256).map(|i| {
+            let id = Ident::new(&format!("V{i}"), Span::call_site());
+            quote! { #id(u8) }
+        });
+        let enum_256: DeriveInput = parse_quote! {
+            #[strict_type(tags = order)]
+            enum MaxVariants {
+                #( #vars_256 ),*
+            }
+        };
+        let engine = StrictDerive::try_from(enum_256).unwrap();
+        let encoded_ts = engine.derive_encode().unwrap().to_string();
+        assert!(encoded_ts.contains("const _ : ()"));
+        assert!(engine.derive_decode().is_ok());
+    }
+
+    #[test]
+    fn reject_removed_or_conflicting_attributes() {
+        let removed_with: DeriveInput = parse_quote! {
             #[strict_type(lib = "TestLib", with = custom_mod)]
             struct Unsupported(u8);
         };
-        assert!(StrictDerive::try_from(input).is_err());
+        assert!(StrictDerive::try_from(removed_with).is_err());
+
+        let tuple_field_rename: DeriveInput = parse_quote! {
+            struct BadTupleRename(#[strict_type(rename = "bad")] u8);
+        };
+        assert!(StrictDerive::try_from(tuple_field_rename).is_err());
+
+        let conflicting_tags: DeriveInput = parse_quote! {
+            #[strict_type(tags = order)]
+            #[strict_encoding(tags = custom)]
+            enum ConflictTags {
+                #[strict_type(tag = 1)]
+                A(u8),
+            }
+        };
+        assert!(StrictDerive::try_from(conflicting_tags)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("duplicate `tags`"));
+
+        let conflicting_var_tag: DeriveInput = parse_quote! {
+            #[strict_type(tags = custom)]
+            enum ConflictVarTag {
+                #[strict_type(tag = 1)]
+                #[strict_encoding(tag = 2)]
+                A(u8),
+            }
+        };
+        assert!(StrictDerive::try_from(conflicting_var_tag)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("duplicate `tag`"));
+    }
+
+    #[test]
+    fn attribute_coexistence_and_crate_override() {
+        let full_coexistence: DeriveInput = parse_quote! {
+            #[strict_type(
+                lib = "TestLib",
+                crate = custom_types_crate,
+                rename = "CustomUnion",
+                dumb = MyUnion::Empty,
+                tags = custom,
+                into_u8,
+                try_from_u8
+            )]
+            #[strict_encoding(crate = custom_encoding_crate)]
+            enum MyUnion {
+                #[strict_type(tag = 0x10, rename = "none", dumb)]
+                Empty,
+                #[strict_type(tag = 0x20, rename = "named")]
+                Named {
+                    #[strict_type(rename = "firstField", dumb = 42)]
+                    first_field: u8,
+                    #[strict_type(skip)]
+                    skipped_field: u16,
+                },
+            }
+        };
+        let engine = StrictDerive::try_from(full_coexistence).unwrap();
+        let enc = engine.derive_encode().unwrap().to_string();
+        let dec = engine.derive_decode().unwrap().to_string();
+        assert!(enc.contains("custom_encoding_crate :: StrictEncode"));
+        assert!(!enc.contains("custom_types_crate"));
+        assert!(dec.contains("custom_encoding_crate :: StrictDecode"));
     }
 }

@@ -2,8 +2,8 @@
 name = "strict_encoding"
 version = { workspace = true }
 description = "Strict encoding: deterministic & confined binary serialization for strict types"
-keywords = ["strict-types", "gadt", "serialization", "serde", "protobuf"]
-categories = ["encoding", "parsing"]
+keywords = ["strict-types", "gadt", "serialization", "no-std", "protobuf"]
+categories = ["encoding", "parsing", "no-std"]
 authors = { workspace = true }
 repository = { workspace = true }
 homepage = { workspace = true }
@@ -15,15 +15,7 @@ exclude = ["derive", "test_helpers"]
 
 [dependencies]
 amplify = { workspace = true, features = ["alloc", "derive", "ascii", "hex"] }
-strict_encoding_derive = { version = "3.0.0-beta.1", path = "derive" }
-serde = { workspace = true, optional = true }
-
-[dev-dependencies]
-amplify = { workspace = true, features = ["std", "derive", "ascii", "hex"] }
-ciborium = "0.2.2"
-serde_json = "1.0.140"
-serde_yaml = "0.9.34"
-strict_encoding_test = { path = "./test_helpers" }
+strict_encoding_derive = { version = "3.0.0-beta.1", path = "derive", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
@@ -34,17 +26,13 @@ default = [
 ]
 all = [
     "std",
-    "derive",
-    "serde"
+    "derive"
 ]
 std = [
-    "amplify/std",
-    "serde?/std"
+    "amplify/std"
 ]
-derive = []
-serde = [
-    "dep:serde",
-    "amplify/serde"
+derive = [
+    "dep:strict_encoding_derive"
 ]
 
 [package.metadata.docs.rs]

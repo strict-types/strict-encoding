@@ -42,6 +42,9 @@ pub enum DecodeError {
     /// non-zero natural number can't have a value equal to zero.
     ZeroNatural,
 
+    /// invalid boolean value `{0}` encountered during decode operation
+    InvalidBool(u8),
+
     /// string data are not in valid UTF-8 encoding.\nDetails: {0}
     #[from]
     Utf8(FromUtf8Error),

@@ -39,48 +39,22 @@ extern crate core;
 
 #[macro_use]
 extern crate amplify;
-#[cfg(feature = "serde")]
-#[macro_use]
-extern crate serde;
 
 #[cfg(feature = "derive")]
-pub use strict_encoding_derive::{
-    self as derive, StrictDecode, StrictDumb, StrictEncode, StrictType,
-};
-#[cfg(not(feature = "derive"))]
-use strict_encoding_derive::{StrictDecode, StrictEncode, StrictType};
+pub use strict_encoding_derive::{self as derive, StrictDecode, StrictEncode};
 
-#[macro_use]
-mod macros;
-mod types;
-mod traits;
-#[macro_use]
-mod ident;
+mod embedded;
 mod error;
 mod reader;
+mod traits;
 mod writer;
-mod util;
-mod primitives;
-mod embedded;
-pub mod stl;
 #[cfg(test)]
 pub(crate) mod test;
 
-pub use amplify::confined::rstr;
+pub use amplify::confined::{rstr, CharsetError, InvalidRString, RString, RestrictedCharSet};
 pub use amplify::io::IoError;
-pub use embedded::{Byte, DecodeRawLe};
+pub use embedded::DecodeRawLe;
 pub use error::{DecodeError, DeserializeError, SerializeError};
-pub use ident::{FieldName, Ident, LibName, TypeName, VariantName, IDENT_MAX_LEN};
-pub use primitives::{NumCls, NumInfo, NumSize, Primitive};
-pub use reader::{StrictReader, StructReader, TupleReader};
-pub use stl::{
-    Bool, CharsetError, InvalidRString, RString, RestrictedCharSet, U1, U2, U3, U4, U5, U6, U7,
-};
+pub use reader::StrictReader;
 pub use traits::*;
-pub use types::*;
-pub use util::{Sizing, Variant};
-pub use writer::{StrictWriter, StructWriter, UnionWriter};
-
-pub const LIB_EMBEDDED: &str = "_";
-pub const LIB_NAME_STD: &str = "Std";
-pub const STRICT_TYPES_LIB: &str = "StrictTypes";
+pub use writer::StrictWriter;

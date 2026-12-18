@@ -30,8 +30,23 @@ Strict Types are:
   of the typed data,
 * __formally verifiable__.
 
-**Strict Encoding** is set of libraries for serializing / deserializing data
-types in binary formats.
+**Strict Encoding** is a set of libraries for serializing and deserializing data
+types in deterministic, confined binary formats.
+
+### v3.0 Architecture
+
+Starting with v3.0, binary serialization and type-system introspection are cleanly separated:
+
+* **`strict_encoding`** (this repository): pure `no_std`-compatible (requiring `alloc`),
+  `unsafe`-forbidden deterministic and confined binary serialization (`StrictEncode`,
+  `StrictDecode`, `StrictSerialize`, `StrictDeserialize`, `StrictWriter`, `StrictReader`,
+  `WriteRaw`, `ReadRaw`, and `#[derive(StrictEncode, StrictDecode)]`) with zero type-system AST or
+  `serde` dependencies.
+* **[`strict_types`](https://github.com/strict-types/strict-types)**: Strict Type System AST
+  metadata (`Ident`, `TypeName`, `FieldName`, `VariantName`, `LibName`, `Primitive`, `Sizing`,
+  `Variant`), `StrictType` and `StrictDumb` traits and derive macros, `Std` / `StrictTypes` STL
+  schema building and introspection, semantic type commitments (`SemId`), value reflection, and
+  `serde` integration.
 
 ![strict-encoding-box](https://user-images.githubusercontent.com/372034/209443924-add45986-d90c-42f9-bfaa-2fd2b0d50506.png)
 

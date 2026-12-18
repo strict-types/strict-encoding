@@ -41,11 +41,10 @@
 //!
 //! ```
 //! use amplify::confined::Confined;
-//! use strict_encoding::{StrictDecode, StrictDumb, StrictEncode, StrictType};
+//! use strict_encoding::{StrictDecode, StrictEncode};
 //! use strict_encoding_test::*;
 //!
-//! #[derive(Clone, PartialEq, Eq, Debug, StrictDumb, StrictType, StrictEncode, StrictDecode)]
-//! #[strict_type(lib = "TestLib")]
+//! #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
 //! struct Data(Confined<Vec<u8>, 0, 255>);
 //!
 //! let data1 = Data(Confined::try_from(vec![0x01, 0x02]).unwrap());
@@ -132,11 +131,10 @@ where T: StrictEncode + StrictDecode + PartialEq + Debug + Clone
 ///
 /// ```
 /// use amplify::confined::Confined;
-/// use strict_encoding::{StrictDecode, StrictDumb, StrictEncode, StrictType};
+/// use strict_encoding::{StrictDecode, StrictEncode};
 /// use strict_encoding_test::test_object_encoding_roundtrip;
 ///
-/// #[derive(Clone, PartialEq, Eq, Debug, StrictDumb, StrictType, StrictEncode, StrictDecode)]
-/// #[strict_type(lib = "TestLib")]
+/// #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
 /// struct Data(Confined<Vec<u8>, 0, 255>);
 ///
 /// let data = Data(Confined::try_from(vec![0x01, 0x02]).unwrap());
@@ -178,11 +176,10 @@ where T: StrictEncode + StrictDecode + PartialEq + Clone + Debug {
 ///
 /// ```
 /// use amplify::confined::Confined;
-/// use strict_encoding::{StrictDecode, StrictDumb, StrictEncode, StrictType};
+/// use strict_encoding::{StrictDecode, StrictEncode};
 /// use strict_encoding_test::test_vec_decoding_roundtrip;
 ///
-/// #[derive(Clone, PartialEq, Eq, Debug, StrictDumb, StrictType, StrictEncode, StrictDecode)]
-/// #[strict_type(lib = "TestLib")]
+/// #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
 /// struct Data(Confined<Vec<u8>, 0, 255>);
 ///
 /// let expected = Data(Confined::try_from(vec![0x01, 0x02]).unwrap());
@@ -220,11 +217,10 @@ where T: StrictEncode + StrictDecode + PartialEq + Clone + Debug {
 ///
 /// ```
 /// use amplify::confined::Confined;
-/// use strict_encoding::{StrictDecode, StrictDumb, StrictEncode, StrictType};
+/// use strict_encoding::{StrictDecode, StrictEncode};
 /// use strict_encoding_test::test_encoding_roundtrip;
 ///
-/// #[derive(Clone, PartialEq, Eq, Debug, StrictDumb, StrictType, StrictEncode, StrictDecode)]
-/// #[strict_type(lib = "TestLib")]
+/// #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
 /// struct Data(Confined<Vec<u8>, 0, 255>);
 ///
 /// let data = Data(Confined::try_from(vec![0x01, 0x02]).unwrap());
@@ -245,4 +241,45 @@ where
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use amplify::confined::Confined;
+
+    use super::*;
+
+    #[derive(Clone, PartialEq, Eq, Debug, StrictEncode, StrictDecode)]
+    struct Sample {
+        id: u16,
+        payload: Confined<Vec<u8>, 0, 16>,
+        #[strict_type(skip)]
+        transient: u8,
+    }
+
+    #[test]
+    fn helpers_detect_success_and_failures() {
+        let valid = Sample {
+            id: 0x0102,
+            payload: Confined::try_from(vec![0xAA, 0xBB]).unwrap(),
+            transient: 0,
+        };
+        test_encoding_roundtrip::<Sample, 64>(&valid, [0x02, 0x01, 0x02, 0xAA, 0xBB]).unwrap();
+
+        // Trailing byte must fail with DecoderFailure
+        let trailing =
+            test_vec_decoding_roundtrip::<Sample, 64>([0x02, 0x01, 0x02, 0xAA, 0xBB, 0xFF]);
+        assert!(matches!(trailing, Err(DataEncodingTestFailure::DecoderFailure(_, _))));
+
+        // Non-default skipped field causes decoded value to differ from original
+        let with_transient = Sample {
+            transient: 42,
+            ..valid
+        };
+        let mismatch = test_object_encoding_roundtrip::<Sample, 64>(&with_transient);
+        assert!(matches!(
+            mismatch,
+            Err(DataEncodingTestFailure::TranscodedObjectDiffersFromOriginal { .. })
+        ));
+    }
 }
